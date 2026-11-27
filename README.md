@@ -23,4 +23,5 @@ Plug **NyxSynth (NYX)**'s live Post-Quantum Public Testnet & HTTP 402 (`x402`) A
 
 - **Live Testnet Explorer:** https://explorer.nyxsynth.com/
 - **Architecture & Go 1.27 Proof Repo:** https://nyxsynth.com/architecture/ · https://github.com/NyxSynth/nyxsynth-pqc-x402-bench
+- **Commercial Production Starter Kit (€299, Polar.sh):** https://buy.polar.sh/polar_cl_jh5mqk6HqmIYCwd2DfqGBrCRpMvOaqkBitUzS0eipAW
 - **License:** MIT
