@@ -1,5 +1,7 @@
 # NyxSynth (`NYX`) — Zero-Dependency MCP Server (`nyxsynth-mcp`)
 
+> **Live Free Tools:** Scan any domain in 1 tap for 2027 PQC & edge readiness on [**NyxGuard**](https://platform.nyxsynth.com/nyxguard) · Try breaking our AI Agent Mandate in [**Agent Arena**](https://platform.nyxsynth.com/arena) · Need a full single-domain 2027 PQC Audit PDF (€49 / $49)? [**Order Instant Audit PDF**](https://buy.polar.sh/polar_cl_yLjFZ83MhYc2rg7tbcLQNmIzGLG5KG3uydK8D2cU1oS)
+
 Plug **NyxSynth (NYX)**'s live Post-Quantum Public Testnet & HTTP 402 (`x402`) AI Agent Economics directly into **Claude Desktop, Cursor, Antigravity, or LangGraph** using 100% Python 3.12 standard library (zero external dependencies).
 
 ## Exposed MCP Tools
