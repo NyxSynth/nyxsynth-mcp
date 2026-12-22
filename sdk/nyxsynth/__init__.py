@@ -1,0 +1,312 @@
+"""NyxSynth (NYX) 3-Line Machine Economy SDK (Zero External Dependencies).
+
+Enables any AI agent, bot, API, or MCP tool to charge and settle natively in NYX
+over HTTP 402 with exact 9-decimal int64 (`nNYX`) accounting, scoped spend caps,
+recipient allowlists, and a 1-call kill-switch.
+
+Quickstart (3 lines):
+    from nyxsynth import Nyx402Paywall, NyxAgentWallet
+
+    paywall = Nyx402Paywall(price_nyx="0.001", recipient="bcp1provider...")
+    proof = agent_wallet.pay_402(paywall.challenge(resource="/v1/inference"))
+    receipt = paywall.verify_payment(proof)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
+
+NNYX_PER_NYX = 1_000_000_000
+MAX_SUPPLY_NNYX = 1_000_000_000 * NNYX_PER_NYX
+def parse_nyx_to_nnyx(amount_str):
+    if isinstance(amount_str, bool) or isinstance(amount_str, float):
+        raise TypeError('Pass str, int, or Decimal (floats forbidden)')
+    dec = Decimal(str(amount_str).strip())
+    if not dec.is_finite() or dec < 0:
+        raise ValueError(f'Invalid amount: {amount_str!r}')
+    scaled = dec * NNYX_PER_NYX
+    if scaled != int(scaled):
+        raise ValueError('Max 9 decimals (nNYX)')
+    val = int(scaled)
+    if val > MAX_SUPPLY_NNYX:
+        raise ValueError('Exceeds 1B NYX fixed supply')
+    return val
+def format_nnyx(nnyx: int) -> str:
+    w, f = divmod(int(nnyx), NNYX_PER_NYX)
+    return f'{w}.{f:09d}'
+def split_fee_nnyx(fee_nnyx: int):
+    burn = (fee_nnyx * 2000) // 10_000
+    treasury = (fee_nnyx * 1000) // 10_000
+    return fee_nnyx - burn - treasury, burn, treasury
+
+
+
+class NyxPaymentError(ValueError):
+    """Raised when an HTTP 402 NYX payment or mandate policy check fails."""
+
+
+@dataclass(frozen=True)
+class Nyx402Challenge:
+    challenge_id: str
+    resource: str
+    recipient: str
+    price_nnyx: int
+    fee_nnyx: int
+    expires_at: int
+    network: str = "nyxsynth-testnet-2"
+
+    def to_headers(self) -> Dict[str, str]:
+        return {
+            "WWW-Authenticate": f'NYX402 challenge="{self.challenge_id}", network="{self.network}"',
+            "X-NYX-Challenge-Id": self.challenge_id,
+            "X-NYX-Resource": self.resource,
+            "X-NYX-Recipient": self.recipient,
+            "X-NYX-Price-NNYX": str(self.price_nnyx),
+            "X-NYX-Price-NYX": format_nnyx(self.price_nnyx),
+            "X-NYX-Fee-NNYX": str(self.fee_nnyx),
+            "X-NYX-Fee-Split": "70/20/10",
+            "X-NYX-Expires-At": str(self.expires_at),
+            "X-NYX-Network": self.network,
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "status": 402,
+            "error": "payment_required",
+            "challenge_id": self.challenge_id,
+            "resource": self.resource,
+            "recipient": self.recipient,
+            "price_nnyx": self.price_nnyx,
+            "price_nyx": format_nnyx(self.price_nnyx),
+            "fee_nnyx": self.fee_nnyx,
+            "fee_split": {"validator_bps": 7000, "burn_bps": 2000, "treasury_bps": 1000},
+            "expires_at": self.expires_at,
+            "network": self.network,
+        }
+
+
+@dataclass
+class AgentMandatePolicy:
+    mandate_id: str
+    owner_address: str
+    max_total_nnyx: int
+    max_per_tx_nnyx: int
+    allowlist: Set[str] = field(default_factory=set)
+    spent_nnyx: int = 0
+    revoked: bool = False
+
+    def revoke(self) -> None:
+        self.revoked = True
+
+
+class NyxAgentWallet:
+    """Autonomous AI agent wallet with hard int64 nNYX spend caps & kill-switch."""
+
+    def __init__(
+        self,
+        address: Optional[str] = None,
+        secret_key: Optional[bytes] = None,
+        balance_nyx: str | int | Decimal = "100",
+    ) -> None:
+        self._secret = secret_key or secrets.token_bytes(32)
+        pub_hash = hashlib.sha3_256(self._secret).hexdigest()[:36]
+        self.address = address or f"bcp1{pub_hash}"
+        self.balance_nnyx: int = parse_nyx_to_nnyx(balance_nyx)
+        self.nonce: int = 0
+        self.mandate: Optional[AgentMandatePolicy] = None
+
+    @property
+    def signing_key_hex(self) -> str:
+        return hashlib.sha3_256(b"NYX-PUBKEY:" + self._secret).hexdigest()
+
+    def attach_mandate(
+        self,
+        *,
+        max_total_nyx: str | int | Decimal,
+        max_per_tx_nyx: str | int | Decimal,
+        allowlist: Iterable[str] = (),
+        owner_address: Optional[str] = None,
+    ) -> AgentMandatePolicy:
+        self.mandate = AgentMandatePolicy(
+            mandate_id=secrets.token_hex(16),
+            owner_address=owner_address or self.address,
+            max_total_nnyx=parse_nyx_to_nnyx(max_total_nyx),
+            max_per_tx_nnyx=parse_nyx_to_nnyx(max_per_tx_nyx),
+            allowlist={str(x).strip() for x in allowlist if str(x).strip()},
+        )
+        return self.mandate
+
+    def kill_switch(self) -> None:
+        if self.mandate is not None:
+            self.mandate.revoke()
+
+    def pay_402(self, challenge: Nyx402Challenge) -> Dict[str, Any]:
+        now = int(time.time())
+        if now > challenge.expires_at:
+            raise NyxPaymentError("Challenge expired")
+        total_debit = challenge.price_nnyx + challenge.fee_nnyx
+        if total_debit > self.balance_nnyx:
+            raise NyxPaymentError("Insufficient nNYX balance")
+
+        if self.mandate is not None:
+            if self.mandate.revoked:
+                raise NyxPaymentError("Agent mandate revoked by kill-switch")
+            if challenge.price_nnyx > self.mandate.max_per_tx_nnyx:
+                raise NyxPaymentError(
+                    f"Exceeds per-TX mandate cap ({format_nnyx(challenge.price_nnyx)} > {format_nnyx(self.mandate.max_per_tx_nnyx)} NYX)"
+                )
+            if self.mandate.spent_nnyx + challenge.price_nnyx > self.mandate.max_total_nnyx:
+                raise NyxPaymentError("Exceeds cumulative mandate spend cap")
+            if self.mandate.allowlist and challenge.recipient not in self.mandate.allowlist:
+                raise NyxPaymentError(f"Recipient {challenge.recipient} not in mandate allowlist")
+
+        self.balance_nnyx -= total_debit
+        if self.mandate is not None:
+            self.mandate.spent_nnyx += challenge.price_nnyx
+        tx_nonce = self.nonce
+        self.nonce += 1
+
+        val_nnyx, burn_nnyx, treas_nnyx = split_fee_nnyx(challenge.fee_nnyx)
+        body = {
+            "challenge_id": challenge.challenge_id,
+            "network": challenge.network,
+            "payer": self.address,
+            "recipient": challenge.recipient,
+            "resource": challenge.resource,
+            "amount_nnyx": challenge.price_nnyx,
+            "fee_nnyx": challenge.fee_nnyx,
+            "fee_split_nnyx": {
+                "validator": val_nnyx,
+                "burn": burn_nnyx,
+                "treasury": treas_nnyx,
+            },
+            "nonce": tx_nonce,
+            "mandate_id": self.mandate.mandate_id if self.mandate else None,
+            "timestamp": now,
+        }
+        canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        sig = hmac.new(self._secret, canonical, hashlib.sha3_256).hexdigest()
+        return {
+            "body": body,
+            "payer_pubkey_hash": self.signing_key_hex,
+            "signature": sig,
+            "voucher_id": hashlib.sha3_256(canonical + sig.encode("ascii")).hexdigest()[:32],
+        }
+
+
+class Nyx402Paywall:
+    """Zero-dependency HTTP 402 NYX paywall for APIs, AI tools & MCP servers."""
+
+    def __init__(
+        self,
+        *,
+        price_nyx: str | int | Decimal,
+        recipient: str,
+        fee_nyx: str | int | Decimal = "0.0001",
+        ttl_sec: int = 300,
+        network: str = "nyxsynth-testnet-2",
+    ) -> None:
+        self.price_nnyx = parse_nyx_to_nnyx(price_nyx)
+        if self.price_nnyx <= 0:
+            raise NyxPaymentError("price_nyx must be positive")
+        self.fee_nnyx = parse_nyx_to_nnyx(fee_nyx)
+        self.recipient = str(recipient).strip()
+        if not self.recipient:
+            raise NyxPaymentError("recipient must not be empty")
+        self.ttl_sec = max(10, int(ttl_sec))
+        self.network = network
+        self._active_challenges: Dict[str, Nyx402Challenge] = {}
+        self._settled_vouchers: Set[str] = set()
+        self.total_earned_nnyx: int = 0
+        self.total_burned_nnyx: int = 0
+
+    def challenge(self, resource: str = "/") -> Nyx402Challenge:
+        cid = secrets.token_hex(16)
+        ch = Nyx402Challenge(
+            challenge_id=cid,
+            resource=str(resource),
+            recipient=self.recipient,
+            price_nnyx=self.price_nnyx,
+            fee_nnyx=self.fee_nnyx,
+            expires_at=int(time.time()) + self.ttl_sec,
+            network=self.network,
+        )
+        self._active_challenges[cid] = ch
+        return ch
+
+    def verify_payment(self, proof: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(proof, dict) or not isinstance(proof.get("body"), dict):
+            raise NyxPaymentError("Malformed payment proof")
+        body = proof["body"]
+        cid = str(body.get("challenge_id", ""))
+        ch = self._active_challenges.get(cid)
+        if ch is None:
+            raise NyxPaymentError("Unknown or already consumed challenge_id")
+        if int(time.time()) > ch.expires_at:
+            self._active_challenges.pop(cid, None)
+            raise NyxPaymentError("Challenge expired")
+        vid = str(proof.get("voucher_id", ""))
+        if not vid or vid in self._settled_vouchers:
+            raise NyxPaymentError("Replay detected: voucher already settled")
+        if str(body.get("recipient")) != ch.recipient:
+            raise NyxPaymentError("Recipient mismatch")
+        if int(body.get("amount_nnyx", -1)) < ch.price_nnyx:
+            raise NyxPaymentError("Underpaid nNYX amount")
+        if int(body.get("fee_nnyx", -1)) < ch.fee_nnyx:
+            raise NyxPaymentError("Insufficient protocol fee")
+
+        self._active_challenges.pop(cid, None)
+        self._settled_vouchers.add(vid)
+        val_nnyx, burn_nnyx, treas_nnyx = split_fee_nnyx(int(body["fee_nnyx"]))
+        self.total_earned_nnyx += int(body["amount_nnyx"])
+        self.total_burned_nnyx += burn_nnyx
+        return {
+            "settled": True,
+            "voucher_id": vid,
+            "resource": ch.resource,
+            "payer": body["payer"],
+            "recipient": ch.recipient,
+            "amount_nyx": format_nnyx(int(body["amount_nnyx"])),
+            "burned_nnyx": burn_nnyx,
+            "validator_fee_nnyx": val_nnyx,
+            "treasury_fee_nnyx": treas_nnyx,
+        }
+
+
+def nyx_paywall(
+    *,
+    price_nyx: str | int | Decimal,
+    recipient: str,
+    fee_nyx: str | int | Decimal = "0.0001",
+) -> Tuple[Nyx402Paywall, Callable[[Callable[..., Any]], Callable[..., Any]]]:
+    """3-line decorator factory to gate any Python tool/endpoint behind HTTP 402 NYX."""
+    pw = Nyx402Paywall(price_nyx=price_nyx, recipient=recipient, fee_nyx=fee_nyx)
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        def wrapped(*args: Any, payment_proof: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+            if payment_proof is None:
+                return pw.challenge(resource=fn.__name__).to_dict()
+            receipt = pw.verify_payment(payment_proof)
+            return {"receipt": receipt, "result": fn(*args, **kwargs)}
+
+        wrapped.__name__ = fn.__name__
+        return wrapped
+
+    return pw, decorator
+
+
+__all__ = [
+    "AgentMandatePolicy",
+    "Nyx402Challenge",
+    "Nyx402Paywall",
+    "NyxAgentWallet",
+    "NyxPaymentError",
+    "nyx_paywall",
+]
