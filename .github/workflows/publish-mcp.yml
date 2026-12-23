@@ -56,8 +56,8 @@ jobs:
           curl -sSLO "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${BINARY_NAME}.tar.gz.sigstore.json"
           cosign verify-blob \
             --bundle "${BINARY_NAME}.tar.gz.sigstore.json" \
-            --certificate-identity-regexp "https://github.com/modelcontextprotocol/registry/.github/workflows/.*" \
-            --certificate-github-repository "modelcontextprotocol/registry" \
+            --certificate-identity-regexp "^https://github\.com/modelcontextprotocol/registry/\.github/workflows/.*" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             "${BINARY_NAME}.tar.gz"
           tar -xzf "${BINARY_NAME}.tar.gz"
           chmod +x mcp-publisher
