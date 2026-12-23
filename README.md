@@ -1,16 +1,45 @@
-# NyxSynth (`NYX`) — Zero-Dependency MCP Server (`nyxsynth-mcp`)
+# NyxSynth (`NYX`) — Post-Quantum AI Economy SDK & Zero-Dependency MCP Server
 
-> **Live Free Tools:** Scan any domain in 1 tap for 2027 PQC & edge readiness on [**NyxGuard**](https://platform.nyxsynth.com/nyxguard) · Try breaking our AI Agent Mandate in [**Agent Arena**](https://platform.nyxsynth.com/arena) · Need a full single-domain 2027 PQC Audit PDF (€49 / $49)? [**Order Instant Audit PDF**](https://buy.polar.sh/polar_cl_yLjFZ83MhYc2rg7tbcLQNmIzGLG5KG3uydK8D2cU1oS)
+[![Glama MCP Score](https://glama.ai/mcp/servers/NyxSynth/nyxsynth-mcp/badge)](https://glama.ai/mcp/servers/NyxSynth/nyxsynth-mcp)
+![Python 3.12 Zero Deps](https://img.shields.io/badge/Python_3.12-Zero_External_Deps-2d7dff?style=flat&logo=python&logoColor=white)
+![Supply](https://img.shields.io/badge/NYX_Supply-1B_Fixed_%7C_0%25_Inflation-29d398?style=flat)
+[![Live Testnet Block](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fexplorer.nyxsynth.com%2Fapi%2Foverview&query=%24.state.height&label=Live_Testnet_Block&color=2d7dff)](https://explorer.nyxsynth.com/)
+[![Agent Arena](https://img.shields.io/badge/Red--Team_Sandbox-Agent_Arena-f0526c?style=flat)](https://platform.nyxsynth.com/arena)
 
-Plug **NyxSynth (NYX)**'s live Post-Quantum Public Testnet & HTTP 402 (`x402`) AI Agent Economics directly into **Claude Desktop, Cursor, Antigravity, or LangGraph** using 100% Python 3.12 standard library (zero external dependencies).
+**NyxSynth (`NYX`)** is the **Post-Quantum AI Currency**: a permanently fixed **`1,000,000,000 NYX`** supply (`0%` inflation, `9`-decimal pure `int64` `nNYX` = `10^18` atomic units, deterministic **`70%` validator / `20%` permanent burn / `10%` Ecosystem Treasury** fee split) engineered for autonomous AI agents, bots, and machines.
 
-## Exposed MCP Tools
-1. `nyx_testnet_status` — Live 4-validator testnet height, Kuramoto regime, Kademlia DHT peers & burn telemetry.
-2. `nyx_generate_pq_wallet` — Ephemeral NIST FIPS 204 `ML-DSA-65` (`bcp1...`) testnet wallet generation.
-3. `nyx_drip_testnet_faucet` — Rate-limited `25 NYX` live testnet faucet drip.
-4. `nyx_agent_economics` — Exact integer `uNYX` (`1e-6`) `70/20/10` settlement splits & 5-voucher ML-DSA-65 micro-batching bandwidth savings (`79.4%`).
+This MIT repository contains two zero-dependency Python 3.12 modules:
+1. **`sdk/nyxsynth/`** — The **3-line `HTTP 402` (`x402`) AI Economy SDK** (pure `int64` `nNYX`, scoped spend caps, allowlists, anti-replay, 1-call kill-switch).
+2. **`nyxsynth_mcp.py`** — Zero-dependency **Model Context Protocol (`MCP`)** server plugging NyxSynth's live Public Testnet directly into **Claude Desktop, Cursor, Antigravity, or LangGraph**.
 
-## Quick Install (MCP Client Config)
+---
+
+## Run the 10-Second Live AI-to-AI Payment & Kill-Switch Demo
+
+```bash
+git clone https://github.com/NyxSynth/nyxsynth-mcp.git
+cd nyxsynth-mcp
+python3 examples/live_ai_economy_demo.py
+```
+
+Watch two autonomous AI agents spin up `bcp1...` wallets, bind a scoped mandate (`10 NYX` total / `1 NYX` per-TX / recipient allowlist), settle a real local `HTTP 402 -> 200` call in `9`-decimal `nNYX` with exact `70/20/10` fee conservation, **block a `500 NYX` prompt-injection drain**, and halt spending with a **1-call kill-switch**.
+
+---
+
+## 3-Line `HTTP 402` AI Paywall SDK (`sdk/nyxsynth`)
+
+```python
+from nyxsynth import Nyx402Paywall, NyxAgentWallet
+
+paywall = Nyx402Paywall(price_nyx="0.005", recipient="bcp1computeagent...")
+proof = agent_wallet.pay_402(paywall.challenge(resource="/v1/inference"))
+receipt = paywall.verify_payment(proof)
+# -> Exact int64 nNYX 70% Validator / 20% Burn / 10% Treasury split + anti-replay
+```
+
+---
+
+## MCP Server Quick Install (Claude Desktop / Cursor / Antigravity)
 
 ```json
 {
@@ -23,7 +52,20 @@ Plug **NyxSynth (NYX)**'s live Post-Quantum Public Testnet & HTTP 402 (`x402`) A
 }
 ```
 
-- **Live Testnet Explorer:** https://explorer.nyxsynth.com/
-- **Architecture & Go 1.27 Proof Repo:** https://nyxsynth.com/architecture/ · https://github.com/NyxSynth/nyxsynth-pqc-x402-bench
-- **Commercial Production Starter Kit (€299, Polar.sh):** https://buy.polar.sh/polar_cl_jh5mqk6HqmIYCwd2DfqGBrCRpMvOaqkBitUzS0eipAW
+### Exposed MCP Tools
+1. `nyx_testnet_status` — Live 4-validator testnet height, Kuramoto regime, Kademlia DHT peers & burn telemetry.
+2. `nyx_generate_pq_wallet` — Ephemeral NIST FIPS 204 `ML-DSA-65` (`bcp1...`) testnet wallet generation.
+3. `nyx_drip_testnet_faucet` — Rate-limited `25 NYX` live testnet faucet drip (zero monetary value).
+4. `nyx_agent_economics` — Exact integer `70/20/10` settlement splits & ML-DSA-65 micro-batching savings (`79.4%`).
+
+---
+
+## Live Ecosystem Links (Zero Signup)
+- **Live 4-Validator Block Explorer & Monetary Policy JSON:** https://explorer.nyxsynth.com/ · https://explorer.nyxsynth.com/api/monetary-policy
+- **Try Breaking Our Live Agent Mandate (Agent Arena):** https://platform.nyxsynth.com/arena
+- **Free 1-Tap 2027 Post-Quantum Domain Scanner (NyxGuard):** https://platform.nyxsynth.com/nyxguard
+- **Go 1.27 FIPS 203/204 (`0.248 ms` / `0 allocs`) Benchmarks & Audit Surface:** https://github.com/NyxSynth/nyxsynth-pqc-x402-bench
+- **Run a Testnet-v2 External Validator Node:** https://github.com/NyxSynth/testnet-validators
 - **License:** MIT
+
+*(Public Testnet `NYX` carries zero monetary value. Value-bearing Mainnet remains gated by `MainnetLaunchGate` pending independent external security audits and multi-operator soak testing.)*
