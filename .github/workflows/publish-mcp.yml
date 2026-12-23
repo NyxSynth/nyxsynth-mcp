@@ -1,0 +1,73 @@
+name: Publish to Official MCP Registry
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+      packages: write
+
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Extract version from server.json
+        id: meta
+        run: |
+          VER=$(python3 -c "import json; print(json.load(open('server.json'))['version'])")
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push OCI image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/nyxsynth/nyxsynth-mcp:${{ steps.meta.outputs.version }}
+            ghcr.io/nyxsynth/nyxsynth-mcp:latest
+          labels: |
+            io.modelcontextprotocol.server.name=io.github.NyxSynth/nyxsynth-mcp
+            org.opencontainers.image.source=https://github.com/NyxSynth/nyxsynth-mcp
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Download and verify mcp-publisher
+        run: |
+          BINARY_NAME="mcp-publisher_linux_amd64"
+          curl -sSLO "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${BINARY_NAME}.tar.gz"
+          curl -sSLO "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${BINARY_NAME}.tar.gz.sigstore.json"
+          cosign verify-blob \
+            --bundle "${BINARY_NAME}.tar.gz.sigstore.json" \
+            --certificate-identity-regexp "https://github.com/modelcontextprotocol/registry/.github/workflows/.*" \
+            --certificate-github-repository "modelcontextprotocol/registry" \
+            "${BINARY_NAME}.tar.gz"
+          tar -xzf "${BINARY_NAME}.tar.gz"
+          chmod +x mcp-publisher
+          sudo mv mcp-publisher /usr/local/bin/mcp-publisher
+
+      - name: Validate server.json
+        run: mcp-publisher validate server.json
+
+      - name: Authenticate with Official MCP Registry (GitHub OIDC)
+        run: mcp-publisher login github-oidc
+
+      - name: Publish to Official MCP Registry
+        run: mcp-publisher publish
