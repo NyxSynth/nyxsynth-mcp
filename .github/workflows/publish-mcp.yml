@@ -66,6 +66,21 @@ jobs:
       - name: Validate server.json
         run: mcp-publisher validate server.json
 
+      - name: Wait for matching PyPI release before publishing to MCP Registry
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          for i in $(seq 1 30); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://pypi.org/pypi/nyxsynth-mcp/${VER}/json")
+            echo "Attempt ${i}: PyPI nyxsynth-mcp==${VER} HTTP ${STATUS}"
+            if [ "${STATUS}" = "200" ]; then
+              sleep 5
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Timed out waiting for PyPI nyxsynth-mcp==${VER}"
+          exit 1
+
       - name: Authenticate with Official MCP Registry (GitHub OIDC)
         run: mcp-publisher login github-oidc
 

@@ -17,7 +17,7 @@ import urllib.request
 from typing import Any, Dict
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.2"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.3"}
 
 TOOLS = [
     {
@@ -55,7 +55,7 @@ TOOLS = [
 
 
 def _get_json(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.3"})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode("utf-8"))
 

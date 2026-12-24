@@ -89,3 +89,5 @@ receipt = paywall.verify_payment(proof)
 - **License:** MIT
 
 *(Public Testnet `NYX` carries zero monetary value. Value-bearing Mainnet remains gated by `MainnetLaunchGate` pending independent external security audits and multi-operator soak testing.)*
+
+<!-- mcp-name: io.github.NyxSynth/nyxsynth-mcp -->
