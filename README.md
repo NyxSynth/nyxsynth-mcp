@@ -6,6 +6,8 @@
 [![Live Testnet Block](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fexplorer.nyxsynth.com%2Fapi%2Foverview&query=%24.state.height&label=Live_Testnet_Block&color=2d7dff)](https://explorer.nyxsynth.com/)
 [![Agent Arena](https://img.shields.io/badge/Red--Team_Sandbox-Agent_Arena-f0526c?style=flat)](https://platform.nyxsynth.com/arena)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-nyxsynth-nyxsynth-mcp-f013b957/badge.svg)](https://www.tensorblock.co/mcp/servers/github-nyxsynth-nyxsynth-mcp-f013b957)
+
 **NyxSynth (`NYX`)** is the **Post-Quantum AI Currency**: a permanently fixed **`1,000,000,000 NYX`** supply (`0%` inflation, `9`-decimal pure `int64` `nNYX` = `10^18` atomic units, deterministic **`70%` validator / `20%` permanent burn / `10%` Ecosystem Treasury** fee split) engineered for autonomous AI agents, bots, and machines.
 
 This MIT repository contains two zero-dependency Python 3.12 modules:
