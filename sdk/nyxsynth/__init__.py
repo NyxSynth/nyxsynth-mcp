@@ -2,13 +2,13 @@
 
 Enables any AI agent, bot, API, or MCP tool to charge and settle natively in NYX
 over HTTP 402 with exact 9-decimal int64 (`nNYX`) accounting, scoped spend caps,
-recipient allowlists, and a 1-call kill-switch.
+recipient allowlists, idempotent retry reservations, and a 1-call kill switch.
 
 Quickstart (3 lines):
     from nyxsynth import Nyx402Paywall, NyxAgentWallet
 
     paywall = Nyx402Paywall(price_nyx="0.001", recipient="bcp1provider...")
-    proof = agent_wallet.pay_402(paywall.challenge(resource="/v1/inference"))
+    proof = agent_wallet.pay_402(paywall.challenge(resource="/v1/inference"), idempotency_key="req-001")
     receipt = paywall.verify_payment(proof)
 """
 
@@ -25,27 +25,32 @@ from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
 
 NNYX_PER_NYX = 1_000_000_000
 MAX_SUPPLY_NNYX = 1_000_000_000 * NNYX_PER_NYX
-def parse_nyx_to_nnyx(amount_str):
+
+
+def parse_nyx_to_nnyx(amount_str: str | int | Decimal) -> int:
     if isinstance(amount_str, bool) or isinstance(amount_str, float):
-        raise TypeError('Pass str, int, or Decimal (floats forbidden)')
+        raise TypeError("Pass str, int, or Decimal (floats forbidden)")
     dec = Decimal(str(amount_str).strip())
     if not dec.is_finite() or dec < 0:
-        raise ValueError(f'Invalid amount: {amount_str!r}')
+        raise ValueError(f"Invalid amount: {amount_str!r}")
     scaled = dec * NNYX_PER_NYX
     if scaled != int(scaled):
-        raise ValueError('Max 9 decimals (nNYX)')
+        raise ValueError("Max 9 decimals (nNYX)")
     val = int(scaled)
     if val > MAX_SUPPLY_NNYX:
-        raise ValueError('Exceeds 1B NYX fixed supply')
+        raise ValueError("Exceeds 1B NYX fixed supply")
     return val
+
+
 def format_nnyx(nnyx: int) -> str:
     w, f = divmod(int(nnyx), NNYX_PER_NYX)
-    return f'{w}.{f:09d}'
-def split_fee_nnyx(fee_nnyx: int):
+    return f"{w}.{f:09d}"
+
+
+def split_fee_nnyx(fee_nnyx: int) -> Tuple[int, int, int]:
     burn = (fee_nnyx * 2000) // 10_000
     treasury = (fee_nnyx * 1000) // 10_000
     return fee_nnyx - burn - treasury, burn, treasury
-
 
 
 class NyxPaymentError(ValueError):
@@ -93,6 +98,24 @@ class Nyx402Challenge:
 
 
 @dataclass
+class PaymentAttempt:
+    """Recorded reservation against wallet balance and mandate cap for fail-closed retry safety."""
+
+    idempotency_key: str
+    voucher_id: str
+    challenge_id: str
+    resource: str
+    recipient: str
+    amount_nnyx: int
+    fee_nnyx: int
+    mandate_id: Optional[str]
+    created_at: int
+    proof: Dict[str, Any]
+    status: str = "pending"  # "pending" | "confirmed" | "released"
+    retry_count: int = 0
+
+
+@dataclass
 class AgentMandatePolicy:
     mandate_id: str
     owner_address: str
@@ -107,7 +130,7 @@ class AgentMandatePolicy:
 
 
 class NyxAgentWallet:
-    """Autonomous AI agent wallet with hard int64 nNYX spend caps & kill-switch."""
+    """Autonomous AI agent wallet with hard int64 nNYX spend caps, idempotency reservations & kill switch."""
 
     def __init__(
         self,
@@ -121,6 +144,7 @@ class NyxAgentWallet:
         self.balance_nnyx: int = parse_nyx_to_nnyx(balance_nyx)
         self.nonce: int = 0
         self.mandate: Optional[AgentMandatePolicy] = None
+        self.attempts: Dict[str, PaymentAttempt] = {}
 
     @property
     def signing_key_hex(self) -> str:
@@ -147,10 +171,66 @@ class NyxAgentWallet:
         if self.mandate is not None:
             self.mandate.revoke()
 
-    def pay_402(self, challenge: Nyx402Challenge) -> Dict[str, Any]:
+    def get_attempt(self, idempotency_key: str) -> Optional[PaymentAttempt]:
+        return self.attempts.get(str(idempotency_key).strip())
+
+    def confirm_attempt(self, idempotency_key: str) -> PaymentAttempt:
+        """Mark a pending reservation confirmed after verifying settlement receipt."""
+        key = str(idempotency_key).strip()
+        attempt = self.attempts.get(key)
+        if attempt is None:
+            raise NyxPaymentError(f"Unknown idempotency_key: {key!r}")
+        if attempt.status == "released":
+            raise NyxPaymentError(f"Cannot confirm already released attempt: {key!r}")
+        attempt.status = "confirmed"
+        return attempt
+
+    def release_attempt(self, idempotency_key: str) -> PaymentAttempt:
+        """Release a pending reservation ONLY after verifying the payment never settled."""
+        key = str(idempotency_key).strip()
+        attempt = self.attempts.get(key)
+        if attempt is None:
+            raise NyxPaymentError(f"Unknown idempotency_key: {key!r}")
+        if attempt.status != "pending":
+            raise NyxPaymentError(
+                f"Can only release pending attempt (idempotency_key={key!r} is {attempt.status!r})"
+            )
+        attempt.status = "released"
+        self.balance_nnyx += attempt.amount_nnyx + attempt.fee_nnyx
+        if self.mandate is not None and attempt.mandate_id == self.mandate.mandate_id:
+            self.mandate.spent_nnyx = max(0, self.mandate.spent_nnyx - attempt.amount_nnyx)
+        return attempt
+
+    def pay_402(
+        self,
+        challenge: Nyx402Challenge,
+        *,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
         now = int(time.time())
         if now > challenge.expires_at:
             raise NyxPaymentError("Challenge expired")
+
+        idem_key = (
+            str(idempotency_key).strip()
+            if idempotency_key is not None and str(idempotency_key).strip()
+            else f"challenge:{challenge.challenge_id}"
+        )
+        prev = self.attempts.get(idem_key)
+        retry_count = 0
+        if prev is not None:
+            if prev.status == "pending":
+                raise NyxPaymentError(
+                    f"Ambiguous pending payment for idempotency_key={idem_key!r} "
+                    f"(voucher_id={prev.voucher_id}); reconcile via paywall.lookup_receipt() "
+                    f"then call confirm_attempt() or release_attempt() before retrying"
+                )
+            if prev.status == "confirmed":
+                raise NyxPaymentError(
+                    f"Payment already confirmed for idempotency_key={idem_key!r} (voucher_id={prev.voucher_id})"
+                )
+            retry_count = prev.retry_count + 1
+
         total_debit = challenge.price_nnyx + challenge.fee_nnyx
         if total_debit > self.balance_nnyx:
             raise NyxPaymentError("Insufficient nNYX balance")
@@ -167,6 +247,7 @@ class NyxAgentWallet:
             if self.mandate.allowlist and challenge.recipient not in self.mandate.allowlist:
                 raise NyxPaymentError(f"Recipient {challenge.recipient} not in mandate allowlist")
 
+        # Reserve funds and mandate cap BEFORE emitting the signed proof (fail-closed on timeout)
         self.balance_nnyx -= total_debit
         if self.mandate is not None:
             self.mandate.spent_nnyx += challenge.price_nnyx
@@ -176,6 +257,7 @@ class NyxAgentWallet:
         val_nnyx, burn_nnyx, treas_nnyx = split_fee_nnyx(challenge.fee_nnyx)
         body = {
             "challenge_id": challenge.challenge_id,
+            "idempotency_key": idem_key,
             "network": challenge.network,
             "payer": self.address,
             "recipient": challenge.recipient,
@@ -193,16 +275,32 @@ class NyxAgentWallet:
         }
         canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
         sig = hmac.new(self._secret, canonical, hashlib.sha3_256).hexdigest()
-        return {
+        voucher_id = hashlib.sha3_256(canonical + sig.encode("ascii")).hexdigest()[:32]
+        proof = {
             "body": body,
             "payer_pubkey_hash": self.signing_key_hex,
             "signature": sig,
-            "voucher_id": hashlib.sha3_256(canonical + sig.encode("ascii")).hexdigest()[:32],
+            "voucher_id": voucher_id,
         }
+        self.attempts[idem_key] = PaymentAttempt(
+            idempotency_key=idem_key,
+            voucher_id=voucher_id,
+            challenge_id=challenge.challenge_id,
+            resource=challenge.resource,
+            recipient=challenge.recipient,
+            amount_nnyx=challenge.price_nnyx,
+            fee_nnyx=challenge.fee_nnyx,
+            mandate_id=self.mandate.mandate_id if self.mandate else None,
+            created_at=now,
+            proof=proof,
+            status="pending",
+            retry_count=retry_count,
+        )
+        return proof
 
 
 class Nyx402Paywall:
-    """Zero-dependency HTTP 402 NYX paywall for APIs, AI tools & MCP servers."""
+    """Zero-dependency HTTP 402 NYX paywall with idempotent receipt lookup and replay protection."""
 
     def __init__(
         self,
@@ -224,6 +322,8 @@ class Nyx402Paywall:
         self.network = network
         self._active_challenges: Dict[str, Nyx402Challenge] = {}
         self._settled_vouchers: Set[str] = set()
+        self._receipts_by_voucher: Dict[str, Dict[str, Any]] = {}
+        self._receipts_by_payer_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.total_earned_nnyx: int = 0
         self.total_burned_nnyx: int = 0
 
@@ -241,18 +341,61 @@ class Nyx402Paywall:
         self._active_challenges[cid] = ch
         return ch
 
-    def verify_payment(self, proof: Dict[str, Any]) -> Dict[str, Any]:
+    def lookup_receipt(
+        self,
+        *,
+        voucher_id: Optional[str] = None,
+        payer: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Reconcile ambiguous timeout outcomes by looking up settled receipts without charging again."""
+        if voucher_id:
+            rec = self._receipts_by_voucher.get(str(voucher_id).strip())
+            if rec is not None:
+                return dict(rec)
+        if idempotency_key:
+            key = str(idempotency_key).strip()
+            if payer:
+                rec = self._receipts_by_payer_key.get((str(payer).strip(), key))
+                if rec is not None:
+                    return dict(rec)
+            else:
+                matches = [r for (_, k), r in self._receipts_by_payer_key.items() if k == key]
+                if len(matches) == 1:
+                    return dict(matches[0])
+        return None
+
+    def verify_payment(
+        self,
+        proof: Dict[str, Any],
+        *,
+        allow_idempotent_replay: bool = False,
+    ) -> Dict[str, Any]:
         if not isinstance(proof, dict) or not isinstance(proof.get("body"), dict):
             raise NyxPaymentError("Malformed payment proof")
         body = proof["body"]
         cid = str(body.get("challenge_id", ""))
+        vid = str(proof.get("voucher_id", ""))
+        payer = str(body.get("payer", "")).strip()
+        idem_key = str(body.get("idempotency_key", "")).strip()
+
+        if payer and idem_key:
+            cached = self._receipts_by_payer_key.get((payer, idem_key))
+            if cached is not None:
+                if allow_idempotent_replay and vid and vid == cached["voucher_id"]:
+                    return {**cached, "idempotent_replay": True}
+                if vid and vid == cached["voucher_id"]:
+                    raise NyxPaymentError("Replay detected: voucher already settled")
+                raise NyxPaymentError(
+                    f"Idempotency key {idem_key!r} already settled under voucher_id={cached['voucher_id']}"
+                )
+
         ch = self._active_challenges.get(cid)
         if ch is None:
             raise NyxPaymentError("Unknown or already consumed challenge_id")
         if int(time.time()) > ch.expires_at:
             self._active_challenges.pop(cid, None)
             raise NyxPaymentError("Challenge expired")
-        vid = str(proof.get("voucher_id", ""))
         if not vid or vid in self._settled_vouchers:
             raise NyxPaymentError("Replay detected: voucher already settled")
         if str(body.get("recipient")) != ch.recipient:
@@ -267,17 +410,22 @@ class Nyx402Paywall:
         val_nnyx, burn_nnyx, treas_nnyx = split_fee_nnyx(int(body["fee_nnyx"]))
         self.total_earned_nnyx += int(body["amount_nnyx"])
         self.total_burned_nnyx += burn_nnyx
-        return {
+        receipt = {
             "settled": True,
             "voucher_id": vid,
+            "idempotency_key": idem_key or None,
             "resource": ch.resource,
-            "payer": body["payer"],
+            "payer": payer,
             "recipient": ch.recipient,
             "amount_nyx": format_nnyx(int(body["amount_nnyx"])),
             "burned_nnyx": burn_nnyx,
             "validator_fee_nnyx": val_nnyx,
             "treasury_fee_nnyx": treas_nnyx,
         }
+        self._receipts_by_voucher[vid] = receipt
+        if payer and idem_key:
+            self._receipts_by_payer_key[(payer, idem_key)] = receipt
+        return dict(receipt)
 
 
 def nyx_paywall(
@@ -308,5 +456,6 @@ __all__ = [
     "Nyx402Paywall",
     "NyxAgentWallet",
     "NyxPaymentError",
+    "PaymentAttempt",
     "nyx_paywall",
 ]

@@ -12,7 +12,7 @@
 **NyxSynth (`NYX`)** is the **Post-Quantum AI Currency**: a permanently fixed **`1,000,000,000 NYX`** supply (`0%` inflation, `9`-decimal pure `int64` `nNYX` = `10^18` atomic units, deterministic **`70%` validator / `20%` permanent burn / `10%` Ecosystem Treasury** fee split) built for autonomous AI agents, bots, and machines.
 
 This MIT package includes two zero-dependency Python modules in one install:
-1. **`nyxsynth` (`sdk/nyxsynth/`)**: The **3-line `HTTP 402` (`x402`) AI Economy SDK** (pure `int64` `nNYX`, hard spend limits, recipient allowlists, anti-replay, 1-call off switch).
+1. **`nyxsynth` (`sdk/nyxsynth/`)**: The **3-line `HTTP 402` (`x402`) AI Economy SDK** (pure `int64` `nNYX`, hard spend limits, recipient allowlists, fail-closed `idempotency_key` reservations & receipt reconciliation, 1-call off switch).
 2. **`nyxsynth-mcp` (`nyxsynth_mcp.py`)**: Zero-dependency **Model Context Protocol (`MCP`)** server plugging NyxSynth's live Public Testnet directly into **Claude Desktop, Cursor, Antigravity, or LangGraph**.
 
 ---
@@ -28,7 +28,7 @@ Or run the MCP server directly with `uvx` or Docker:
 ```bash
 uvx nyxsynth-mcp
 # or
-docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.2
+docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.4
 ```
 
 ---

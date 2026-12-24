@@ -31,7 +31,8 @@ jobs:
       - name: Smoke test installed wheel
         run: |
           python -m pip install dist/*.whl
-          python -c "import nyxsynth_mcp; from nyxsynth import Nyx402Paywall, NyxAgentWallet; print('OK:', nyxsynth_mcp.SERVER_INFO)"
+          python -c "import nyxsynth_mcp; from nyxsynth import Nyx402Paywall, NyxAgentWallet, PaymentAttempt; print('OK:', nyxsynth_mcp.SERVER_INFO)"
+          python -m unittest discover -s tests -v
           python examples/live_ai_economy_demo.py
 
       - name: Upload build artifacts
