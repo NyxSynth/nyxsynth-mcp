@@ -91,3 +91,12 @@ receipt = paywall.verify_payment(proof)
 *(Public Testnet `NYX` carries zero monetary value. Value-bearing Mainnet remains gated by `MainnetLaunchGate` pending independent external security audits and multi-operator soak testing.)*
 
 <!-- mcp-name: io.github.NyxSynth/nyxsynth-mcp -->
+
+## Durability & Ambiguous Settlement Recovery
+
+By default, omitting `state_path` runs `NyxAgentWallet` and `Nyx402Paywall` in memory-only mode and emits a one-line `RuntimeWarning` at startup (pass `ephemeral_ok=True` for local tests or scripts).
+
+For long-running agent workers and paywall APIs, pass `state_path="wallet.db"` / `state_path="paywall.db"` to persist pending reservations, settled receipts, mandate spend, and kill-switch audit snapshots in zero-dependency Python stdlib SQLite (`WAL` + `synchronous=FULL` + explicit `BEGIN IMMEDIATE` write transactions):
+
+- **Fail-closed on ambiguity:** If a worker crashes or times out mid-payment, the persisted `pending` reservation keeps that slice of the mandate cap locked and blocks duplicate retries on the same `idempotency_key`.
+- **Expiry is not proof of non-settlement:** Challenge expiration alone does not prove a payment never settled. On restart, call `paywall.lookup_receipt(payer=..., idempotency_key=...)` first; call `confirm_attempt()` if settled, and only call `release_attempt()` once both the challenge has expired and a verified lookup confirms non-settlement (or an operator explicitly overrides).

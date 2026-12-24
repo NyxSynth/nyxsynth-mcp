@@ -21,6 +21,7 @@ import json
 import secrets
 import sqlite3
 import time
+import warnings
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -246,6 +247,7 @@ class NyxAgentWallet:
         secret_key: Optional[bytes] = None,
         balance_nyx: str | int | Decimal = "100",
         state_path: Optional[Union[str, Path]] = None,
+        ephemeral_ok: bool = False,
     ) -> None:
         self._secret = secret_key or secrets.token_bytes(32)
         pub_hash = hashlib.sha3_256(self._secret).hexdigest()[:36]
@@ -259,6 +261,14 @@ class NyxAgentWallet:
         self._conn: Optional[sqlite3.Connection] = None
         if self._state_path is not None:
             self._init_db()
+        elif not ephemeral_ok:
+            warnings.warn(
+                "NyxAgentWallet running in memory-only mode (state_path=None): pending reservations, "
+                "mandate spend, and kill-switch audit logs will NOT survive process restarts. Pass "
+                "state_path='wallet.db' for SQLite WAL durability or ephemeral_ok=True to silence.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     def _init_db(self) -> None:
         assert self._state_path is not None
@@ -780,6 +790,7 @@ class Nyx402Paywall:
         ttl_sec: int = 300,
         network: str = "nyxsynth-testnet-2",
         state_path: Optional[Union[str, Path]] = None,
+        ephemeral_ok: bool = False,
     ) -> None:
         self.price_nnyx = parse_nyx_to_nnyx(price_nyx)
         if self.price_nnyx <= 0:
@@ -800,6 +811,14 @@ class Nyx402Paywall:
         self._conn: Optional[sqlite3.Connection] = None
         if self._state_path is not None:
             self._init_db()
+        elif not ephemeral_ok:
+            warnings.warn(
+                "Nyx402Paywall running in memory-only mode (state_path=None): settled receipts and "
+                "replay protection will NOT survive server restarts. Pass state_path='paywall.db' "
+                "for SQLite WAL durability or ephemeral_ok=True to silence.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     def _init_db(self) -> None:
         assert self._state_path is not None
