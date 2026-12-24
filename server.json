@@ -3,7 +3,7 @@
   "name": "io.github.NyxSynth/nyxsynth-mcp",
   "title": "NyxSynth MCP",
   "description": "Zero-dependency Python 3.12 MCP server and HTTP 402 SDK with AI agent spend caps and kill-switch",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "websiteUrl": "https://nyxsynth.com/",
   "icons": [
     {
@@ -19,7 +19,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/nyxsynth/nyxsynth-mcp:0.2.1",
+      "identifier": "ghcr.io/nyxsynth/nyxsynth-mcp:0.2.2",
       "transport": {
         "type": "stdio"
       }
