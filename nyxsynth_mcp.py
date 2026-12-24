@@ -2,10 +2,11 @@
 """
 NyxSynth (NYX): Zero-Dependency Model Context Protocol (MCP) Server.
 
-Exposes live NyxSynth Public Testnet & Post-Quantum HTTP 402 (x402) tools over
-standard JSON-RPC 2.0 stdio so any MCP-compatible AI agent (Claude Desktop,
-Cursor, Antigravity, LangGraph) can inspect live finality, generate ML-DSA-65
-bcp1... wallets, request testnet NYX, and compute exact uNYX 70/20/10 economics.
+Exposes live NyxSynth Public Testnet, Post-Quantum HTTP 402 (x402) economics,
+and structured spend-policy evaluation over standard JSON-RPC 2.0 stdio so any
+MCP-compatible AI agent (Claude Desktop, Cursor, Antigravity, LangGraph) can
+inspect live finality, generate ML-DSA-65 bcp1... wallets, request testnet NYX,
+and receive structured error_code / remaining_nyx / retry_after_seconds signals.
 """
 
 from __future__ import annotations
@@ -13,11 +14,15 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from typing import Any, Dict
 
+from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
+
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.4"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.5"}
 
 TOOLS = [
     {
@@ -51,17 +56,37 @@ TOOLS = [
             "required": ["daily_api_calls", "price_per_call_nyx"],
         },
     },
+    {
+        "name": "nyx_evaluate_spend_policy",
+        "description": "Evaluate an agent payment against a timed spend-cap mandate and return structured allowed/error_code/retryable/remaining_nyx/reset_at/retry_after_seconds fields.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "price_nyx": {"type": "string", "description": "Proposed payment amount in NYX (e.g. '0.25')"},
+                "recipient": {"type": "string", "description": "Target bcp1... provider address"},
+                "max_total_nyx": {"type": "string", "description": "Cumulative cap for the current window in NYX"},
+                "max_per_tx_nyx": {"type": "string", "description": "Maximum single-payment cap in NYX"},
+                "spent_nyx": {"type": "string", "description": "Amount already spent in the current window (default '0')"},
+                "balance_nyx": {"type": "string", "description": "Current wallet balance in NYX (default '100')"},
+                "allowlist": {"type": "array", "items": {"type": "string"}, "description": "Optional allowlisted bcp1... recipients"},
+                "window_seconds": {"type": "integer", "description": "Optional timed window duration in seconds (e.g. 3600)"},
+                "window_started_at": {"type": "integer", "description": "Optional UNIX timestamp when the current window began"},
+                "revoked": {"type": "boolean", "description": "Whether the mandate has been revoked by a kill switch"},
+            },
+            "required": ["price_nyx", "recipient", "max_total_nyx", "max_per_tx_nyx"],
+        },
+    },
 ]
 
 
 def _get_json(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.4"})
+    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.5"})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
 def _fetch_csrf() -> str:
-    req = urllib.request.Request(EXPLORER_URL + "/", headers={"User-Agent": "nyxsynth-mcp/0.1.0"})
+    req = urllib.request.Request(EXPLORER_URL + "/", headers={"User-Agent": "nyxsynth-mcp/0.2.5"})
     with urllib.request.urlopen(req, timeout=10) as r:
         html = r.read().decode("utf-8")
     m = re.search(r'NYX_CSRF\s*=\s*"([^"]+)"', html)
@@ -81,11 +106,96 @@ def _post_json(path: str, payload: Dict[str, Any]) -> Any:
             "Content-Type": "application/json",
             "Origin": EXPLORER_URL,
             "X-NYX-CSRF": csrf,
-            "User-Agent": "nyxsynth-mcp/0.1.0",
+            "User-Agent": "nyxsynth-mcp/0.2.5",
         },
     )
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def _evaluate_spend_policy(args: Dict[str, Any]) -> Dict[str, Any]:
+    now = int(time.time())
+    wallet = NyxAgentWallet(balance_nyx=str(args.get("balance_nyx", "100")))
+    win = args.get("window_seconds")
+    win_start = int(args["window_started_at"]) if args.get("window_started_at") is not None else now
+    mandate = wallet.attach_mandate(
+        max_total_nyx=str(args["max_total_nyx"]),
+        max_per_tx_nyx=str(args["max_per_tx_nyx"]),
+        allowlist=args.get("allowlist") or (),
+        window_seconds=int(win) if win is not None else None,
+        now=win_start,
+    )
+    spent_str = str(args.get("spent_nyx", "0"))
+    if spent_str != "0":
+        from nyxsynth import parse_nyx_to_nnyx
+
+        mandate.spent_nnyx = parse_nyx_to_nnyx(spent_str)
+    if bool(args.get("revoked", False)):
+        wallet.kill_switch(reason="policy_eval_revoked", triggered_by="caller", now=now)
+
+    pw = Nyx402Paywall(
+        price_nyx=str(args["price_nyx"]),
+        recipient=str(args["recipient"]),
+        fee_nyx="0.0001",
+    )
+    try:
+        wallet.pay_402(pw.challenge(resource="/mcp/eval"), now=now)
+        status = wallet.budget_status(now=now)
+        return {
+            "allowed": True,
+            "error_code": None,
+            "retryable": False,
+            "remaining_nnyx": status["remaining_nnyx"],
+            "remaining_nyx": status["remaining_nyx"],
+            "reset_at": status["reset_at"],
+            "retry_after_seconds": status["retry_after_seconds"],
+        }
+    except NyxPaymentError as exc:
+        out = exc.to_dict()
+        out["allowed"] = False
+        return out
+
+
+def _structured_error(exc: Exception) -> Dict[str, Any]:
+    if isinstance(exc, NyxPaymentError):
+        return exc.to_dict()
+    if isinstance(exc, urllib.error.HTTPError):
+        code = int(getattr(exc, "code", 500))
+        if code == 429:
+            retry_hdr = exc.headers.get("Retry-After") if exc.headers else None
+            retry_sec = int(retry_hdr) if (retry_hdr and retry_hdr.isdigit()) else 60
+            return {
+                "error": f"Upstream rate limited (HTTP {code})",
+                "error_code": "upstream_rate_limited",
+                "retryable": True,
+                "retry_after_seconds": retry_sec,
+            }
+        return {
+            "error": f"Upstream HTTP {code}: {exc.reason}",
+            "error_code": "upstream_unavailable" if code >= 500 else "upstream_rejected",
+            "retryable": code >= 500,
+            "retry_after_seconds": 10 if code >= 500 else None,
+        }
+    if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)):
+        return {
+            "error": f"Upstream network error: {exc}",
+            "error_code": "upstream_unavailable",
+            "retryable": True,
+            "retry_after_seconds": 10,
+        }
+    if isinstance(exc, (ValueError, KeyError, TypeError)):
+        return {
+            "error": str(exc),
+            "error_code": "invalid_input",
+            "retryable": False,
+            "retry_after_seconds": None,
+        }
+    return {
+        "error": str(exc),
+        "error_code": "internal_error",
+        "retryable": False,
+        "retry_after_seconds": None,
+    }
 
 
 def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -132,6 +242,8 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             "batched_5x_sig_mb_per_day": round(batched_sig_bytes / 1_000_000, 3),
             "bandwidth_savings_pct": saved_pct,
         }
+    if name == "nyx_evaluate_spend_policy":
+        return _evaluate_spend_policy(args)
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -163,10 +275,11 @@ def handle_request(req: Dict[str, Any]) -> Dict[str, Any] | None:
                 "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}]},
             }
         except Exception as exc:
+            err_payload = _structured_error(exc)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]},
+                "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(err_payload, indent=2)}]},
             }
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 

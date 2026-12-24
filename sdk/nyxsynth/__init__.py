@@ -54,7 +54,41 @@ def split_fee_nnyx(fee_nnyx: int) -> Tuple[int, int, int]:
 
 
 class NyxPaymentError(ValueError):
-    """Raised when an HTTP 402 NYX payment or mandate policy check fails."""
+    """Raised when an HTTP 402 NYX payment or mandate policy check fails.
+
+    Exposes structured fields (`error_code`, `retryable`, `remaining_nnyx`,
+    `reset_at`, `retry_after_seconds`) via `.to_dict()` so autonomous agent
+    loops can distinguish cap exhaustion from revoked mandates or upstream
+    errors without string-parsing or blind polling.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "payment_error",
+        retryable: bool = False,
+        remaining_nnyx: Optional[int] = None,
+        reset_at: Optional[int] = None,
+        retry_after_seconds: Optional[int] = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.retryable = bool(retryable)
+        self.remaining_nnyx = remaining_nnyx
+        self.reset_at = reset_at
+        self.retry_after_seconds = retry_after_seconds
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "error": str(self),
+            "error_code": self.error_code,
+            "retryable": self.retryable,
+            "remaining_nnyx": self.remaining_nnyx,
+            "remaining_nyx": format_nnyx(self.remaining_nnyx) if self.remaining_nnyx is not None else None,
+            "reset_at": self.reset_at,
+            "retry_after_seconds": self.retry_after_seconds,
+        }
 
 
 @dataclass(frozen=True)
@@ -115,6 +149,49 @@ class PaymentAttempt:
     retry_count: int = 0
 
 
+@dataclass(frozen=True)
+class KillSwitchEvent:
+    """Decision-time audit record captured whenever an operator or guard pulls the kill switch."""
+
+    event_id: str
+    timestamp: int
+    reason: str
+    triggered_by: str
+    mandate_id: Optional[str]
+    already_revoked: bool
+    balance_nnyx: int
+    spent_nnyx: int
+    remaining_nnyx: Optional[int]
+    pending_attempts_count: int
+    pending_amount_nnyx: int
+    confirmed_attempts_count: int
+    total_retries: int
+    recent_recipients: Tuple[str, ...]
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "timestamp": self.timestamp,
+            "reason": self.reason,
+            "triggered_by": self.triggered_by,
+            "mandate_id": self.mandate_id,
+            "already_revoked": self.already_revoked,
+            "balance_nnyx": self.balance_nnyx,
+            "balance_nyx": format_nnyx(self.balance_nnyx),
+            "spent_nnyx": self.spent_nnyx,
+            "spent_nyx": format_nnyx(self.spent_nnyx),
+            "remaining_nnyx": self.remaining_nnyx,
+            "remaining_nyx": format_nnyx(self.remaining_nnyx) if self.remaining_nnyx is not None else None,
+            "pending_attempts_count": self.pending_attempts_count,
+            "pending_amount_nnyx": self.pending_amount_nnyx,
+            "confirmed_attempts_count": self.confirmed_attempts_count,
+            "total_retries": self.total_retries,
+            "recent_recipients": list(self.recent_recipients),
+            "metadata": dict(self.metadata),
+        }
+
+
 @dataclass
 class AgentMandatePolicy:
     mandate_id: str
@@ -124,6 +201,29 @@ class AgentMandatePolicy:
     allowlist: Set[str] = field(default_factory=set)
     spent_nnyx: int = 0
     revoked: bool = False
+    window_seconds: Optional[int] = None
+    window_started_at: int = field(default_factory=lambda: int(time.time()))
+
+    @property
+    def remaining_nnyx(self) -> int:
+        return max(0, self.max_total_nnyx - self.spent_nnyx)
+
+    @property
+    def reset_at(self) -> Optional[int]:
+        if self.window_seconds is None or self.window_seconds <= 0:
+            return None
+        return self.window_started_at + self.window_seconds
+
+    def maybe_reset_window(self, now: Optional[int] = None) -> bool:
+        if self.window_seconds is None or self.window_seconds <= 0:
+            return False
+        ts = int(time.time()) if now is None else int(now)
+        if ts >= self.window_started_at + self.window_seconds:
+            elapsed_windows = (ts - self.window_started_at) // self.window_seconds
+            self.window_started_at += elapsed_windows * self.window_seconds
+            self.spent_nnyx = 0
+            return True
+        return False
 
     def revoke(self) -> None:
         self.revoked = True
@@ -145,6 +245,7 @@ class NyxAgentWallet:
         self.nonce: int = 0
         self.mandate: Optional[AgentMandatePolicy] = None
         self.attempts: Dict[str, PaymentAttempt] = {}
+        self.kill_switch_events: list[KillSwitchEvent] = []
 
     @property
     def signing_key_hex(self) -> str:
@@ -157,19 +258,101 @@ class NyxAgentWallet:
         max_per_tx_nyx: str | int | Decimal,
         allowlist: Iterable[str] = (),
         owner_address: Optional[str] = None,
+        window_seconds: Optional[int] = None,
+        now: Optional[int] = None,
     ) -> AgentMandatePolicy:
+        win = int(window_seconds) if window_seconds is not None else None
+        if win is not None and win <= 0:
+            raise NyxPaymentError("window_seconds must be positive", error_code="invalid_mandate")
+        started = int(time.time()) if now is None else int(now)
         self.mandate = AgentMandatePolicy(
             mandate_id=secrets.token_hex(16),
             owner_address=owner_address or self.address,
             max_total_nnyx=parse_nyx_to_nnyx(max_total_nyx),
             max_per_tx_nnyx=parse_nyx_to_nnyx(max_per_tx_nyx),
             allowlist={str(x).strip() for x in allowlist if str(x).strip()},
+            window_seconds=win,
+            window_started_at=started,
         )
         return self.mandate
 
-    def kill_switch(self) -> None:
+    def budget_status(self, *, now: Optional[int] = None) -> Dict[str, Any]:
+        ts = int(time.time()) if now is None else int(now)
+        pending = [a for a in self.attempts.values() if a.status == "pending"]
+        if self.mandate is None:
+            return {
+                "address": self.address,
+                "balance_nnyx": self.balance_nnyx,
+                "balance_nyx": format_nnyx(self.balance_nnyx),
+                "mandate_active": False,
+                "revoked": False,
+                "remaining_nnyx": self.balance_nnyx,
+                "remaining_nyx": format_nnyx(self.balance_nnyx),
+                "reset_at": None,
+                "retry_after_seconds": None,
+                "pending_attempts": len(pending),
+            }
+        self.mandate.maybe_reset_window(ts)
+        rem = min(self.balance_nnyx, self.mandate.remaining_nnyx)
+        reset_at = self.mandate.reset_at
+        retry_after = max(0, reset_at - ts) if (reset_at is not None and rem == 0) else None
+        return {
+            "address": self.address,
+            "mandate_id": self.mandate.mandate_id,
+            "balance_nnyx": self.balance_nnyx,
+            "balance_nyx": format_nnyx(self.balance_nnyx),
+            "mandate_active": not self.mandate.revoked,
+            "revoked": self.mandate.revoked,
+            "max_total_nnyx": self.mandate.max_total_nnyx,
+            "max_per_tx_nnyx": self.mandate.max_per_tx_nnyx,
+            "spent_nnyx": self.mandate.spent_nnyx,
+            "remaining_nnyx": rem,
+            "remaining_nyx": format_nnyx(rem),
+            "reset_at": reset_at,
+            "retry_after_seconds": retry_after,
+            "pending_attempts": len(pending),
+        }
+
+    def kill_switch(
+        self,
+        *,
+        reason: str = "manual_revoke",
+        triggered_by: str = "operator",
+        metadata: Optional[Dict[str, Any]] = None,
+        now: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        ts = int(time.time()) if now is None else int(now)
+        already_revoked = bool(self.mandate.revoked) if self.mandate is not None else False
+        spent = self.mandate.spent_nnyx if self.mandate is not None else 0
+        rem = self.mandate.remaining_nnyx if self.mandate is not None else None
+        pending = [a for a in self.attempts.values() if a.status == "pending"]
+        confirmed = [a for a in self.attempts.values() if a.status == "confirmed"]
+        recent_recips = tuple(
+            dict.fromkeys(
+                a.recipient for a in sorted(self.attempts.values(), key=lambda x: x.created_at, reverse=True)
+            )
+        )[:10]
+        event = KillSwitchEvent(
+            event_id=secrets.token_hex(12),
+            timestamp=ts,
+            reason=str(reason).strip() or "manual_revoke",
+            triggered_by=str(triggered_by).strip() or "operator",
+            mandate_id=self.mandate.mandate_id if self.mandate is not None else None,
+            already_revoked=already_revoked,
+            balance_nnyx=self.balance_nnyx,
+            spent_nnyx=spent,
+            remaining_nnyx=rem,
+            pending_attempts_count=len(pending),
+            pending_amount_nnyx=sum(a.amount_nnyx for a in pending),
+            confirmed_attempts_count=len(confirmed),
+            total_retries=sum(a.retry_count for a in self.attempts.values()),
+            recent_recipients=recent_recips,
+            metadata=dict(metadata) if metadata else {},
+        )
         if self.mandate is not None:
             self.mandate.revoke()
+        self.kill_switch_events.append(event)
+        return event.to_dict()
 
     def get_attempt(self, idempotency_key: str) -> Optional[PaymentAttempt]:
         return self.attempts.get(str(idempotency_key).strip())
@@ -206,10 +389,26 @@ class NyxAgentWallet:
         challenge: Nyx402Challenge,
         *,
         idempotency_key: Optional[str] = None,
+        now: Optional[int] = None,
     ) -> Dict[str, Any]:
-        now = int(time.time())
-        if now > challenge.expires_at:
-            raise NyxPaymentError("Challenge expired")
+        ts = int(time.time()) if now is None else int(now)
+        if self.mandate is not None:
+            self.mandate.maybe_reset_window(ts)
+        rem_budget = (
+            min(self.balance_nnyx, self.mandate.remaining_nnyx)
+            if self.mandate is not None
+            else self.balance_nnyx
+        )
+        reset_at = self.mandate.reset_at if self.mandate is not None else None
+
+        if ts > challenge.expires_at:
+            raise NyxPaymentError(
+                "Challenge expired",
+                error_code="challenge_expired",
+                retryable=True,
+                remaining_nnyx=rem_budget,
+                reset_at=reset_at,
+            )
 
         idem_key = (
             str(idempotency_key).strip()
@@ -223,31 +422,68 @@ class NyxAgentWallet:
                 raise NyxPaymentError(
                     f"Ambiguous pending payment for idempotency_key={idem_key!r} "
                     f"(voucher_id={prev.voucher_id}); reconcile via paywall.lookup_receipt() "
-                    f"then call confirm_attempt() or release_attempt() before retrying"
+                    f"then call confirm_attempt() or release_attempt() before retrying",
+                    error_code="pending_payment_ambiguous",
+                    retryable=False,
+                    remaining_nnyx=rem_budget,
+                    reset_at=reset_at,
                 )
             if prev.status == "confirmed":
                 raise NyxPaymentError(
-                    f"Payment already confirmed for idempotency_key={idem_key!r} (voucher_id={prev.voucher_id})"
+                    f"Payment already confirmed for idempotency_key={idem_key!r} (voucher_id={prev.voucher_id})",
+                    error_code="already_confirmed",
+                    retryable=False,
+                    remaining_nnyx=rem_budget,
+                    reset_at=reset_at,
                 )
             retry_count = prev.retry_count + 1
 
         total_debit = challenge.price_nnyx + challenge.fee_nnyx
         if total_debit > self.balance_nnyx:
-            raise NyxPaymentError("Insufficient nNYX balance")
+            raise NyxPaymentError(
+                "Insufficient nNYX balance",
+                error_code="insufficient_balance",
+                retryable=False,
+                remaining_nnyx=self.balance_nnyx,
+                reset_at=reset_at,
+            )
 
         if self.mandate is not None:
             if self.mandate.revoked:
-                raise NyxPaymentError("Agent mandate revoked by kill-switch")
+                raise NyxPaymentError(
+                    "Agent mandate revoked by kill-switch",
+                    error_code="mandate_revoked",
+                    retryable=False,
+                    remaining_nnyx=0,
+                    reset_at=None,
+                )
             if challenge.price_nnyx > self.mandate.max_per_tx_nnyx:
                 raise NyxPaymentError(
-                    f"Exceeds per-TX mandate cap ({format_nnyx(challenge.price_nnyx)} > {format_nnyx(self.mandate.max_per_tx_nnyx)} NYX)"
+                    f"Exceeds per-TX mandate cap ({format_nnyx(challenge.price_nnyx)} > {format_nnyx(self.mandate.max_per_tx_nnyx)} NYX)",
+                    error_code="per_tx_cap_exceeded",
+                    retryable=False,
+                    remaining_nnyx=rem_budget,
+                    reset_at=reset_at,
                 )
             if self.mandate.spent_nnyx + challenge.price_nnyx > self.mandate.max_total_nnyx:
-                raise NyxPaymentError("Exceeds cumulative mandate spend cap")
+                retry_after = max(1, reset_at - ts) if reset_at is not None else None
+                raise NyxPaymentError(
+                    "Exceeds cumulative mandate spend cap",
+                    error_code="budget_exhausted",
+                    retryable=reset_at is not None,
+                    remaining_nnyx=self.mandate.remaining_nnyx,
+                    reset_at=reset_at,
+                    retry_after_seconds=retry_after,
+                )
             if self.mandate.allowlist and challenge.recipient not in self.mandate.allowlist:
-                raise NyxPaymentError(f"Recipient {challenge.recipient} not in mandate allowlist")
+                raise NyxPaymentError(
+                    f"Recipient {challenge.recipient} not in mandate allowlist",
+                    error_code="recipient_not_allowlisted",
+                    retryable=False,
+                    remaining_nnyx=rem_budget,
+                    reset_at=reset_at,
+                )
 
-        # Reserve funds and mandate cap BEFORE emitting the signed proof (fail-closed on timeout)
         self.balance_nnyx -= total_debit
         if self.mandate is not None:
             self.mandate.spent_nnyx += challenge.price_nnyx
@@ -271,7 +507,7 @@ class NyxAgentWallet:
             },
             "nonce": tx_nonce,
             "mandate_id": self.mandate.mandate_id if self.mandate else None,
-            "timestamp": now,
+            "timestamp": ts,
         }
         canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
         sig = hmac.new(self._secret, canonical, hashlib.sha3_256).hexdigest()
@@ -291,7 +527,7 @@ class NyxAgentWallet:
             amount_nnyx=challenge.price_nnyx,
             fee_nnyx=challenge.fee_nnyx,
             mandate_id=self.mandate.mandate_id if self.mandate else None,
-            created_at=now,
+            created_at=ts,
             proof=proof,
             status="pending",
             retry_count=retry_count,
@@ -452,6 +688,7 @@ def nyx_paywall(
 
 __all__ = [
     "AgentMandatePolicy",
+    "KillSwitchEvent",
     "Nyx402Challenge",
     "Nyx402Paywall",
     "NyxAgentWallet",
