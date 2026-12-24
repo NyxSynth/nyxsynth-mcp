@@ -1,19 +1,35 @@
-# NyxSynth (`NYX`) — Post-Quantum AI Economy SDK & Zero-Dependency MCP Server
+# NyxSynth (`NYX`): Post-Quantum AI Economy SDK & Zero-Dependency MCP Server
 
+[![PyPI](https://img.shields.io/pypi/v/nyxsynth-mcp?color=29d398&label=PyPI)](https://pypi.org/project/nyxsynth-mcp/)
 [![Glama MCP Score](https://glama.ai/mcp/servers/NyxSynth/nyxsynth-mcp/badge)](https://glama.ai/mcp/servers/NyxSynth/nyxsynth-mcp)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/nyxsynth/nyxsynth-mcp)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-nyxsynth-nyxsynth-mcp-f013b957/badge.svg)](https://www.tensorblock.co/mcp/servers/github-nyxsynth-nyxsynth-mcp-f013b957)
 ![Python 3.12 Zero Deps](https://img.shields.io/badge/Python_3.12-Zero_External_Deps-2d7dff?style=flat&logo=python&logoColor=white)
 ![Supply](https://img.shields.io/badge/NYX_Supply-1B_Fixed_%7C_0%25_Inflation-29d398?style=flat)
 [![Live Testnet Block](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fexplorer.nyxsynth.com%2Fapi%2Foverview&query=%24.state.height&label=Live_Testnet_Block&color=2d7dff)](https://explorer.nyxsynth.com/)
 [![Agent Arena](https://img.shields.io/badge/Red--Team_Sandbox-Agent_Arena-f0526c?style=flat)](https://platform.nyxsynth.com/arena)
 
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-nyxsynth-nyxsynth-mcp-f013b957/badge.svg)](https://www.tensorblock.co/mcp/servers/github-nyxsynth-nyxsynth-mcp-f013b957)
+**NyxSynth (`NYX`)** is the **Post-Quantum AI Currency**: a permanently fixed **`1,000,000,000 NYX`** supply (`0%` inflation, `9`-decimal pure `int64` `nNYX` = `10^18` atomic units, deterministic **`70%` validator / `20%` permanent burn / `10%` Ecosystem Treasury** fee split) built for autonomous AI agents, bots, and machines.
 
-**NyxSynth (`NYX`)** is the **Post-Quantum AI Currency**: a permanently fixed **`1,000,000,000 NYX`** supply (`0%` inflation, `9`-decimal pure `int64` `nNYX` = `10^18` atomic units, deterministic **`70%` validator / `20%` permanent burn / `10%` Ecosystem Treasury** fee split) engineered for autonomous AI agents, bots, and machines.
+This MIT package includes two zero-dependency Python modules in one install:
+1. **`nyxsynth` (`sdk/nyxsynth/`)**: The **3-line `HTTP 402` (`x402`) AI Economy SDK** (pure `int64` `nNYX`, hard spend limits, recipient allowlists, anti-replay, 1-call off switch).
+2. **`nyxsynth-mcp` (`nyxsynth_mcp.py`)**: Zero-dependency **Model Context Protocol (`MCP`)** server plugging NyxSynth's live Public Testnet directly into **Claude Desktop, Cursor, Antigravity, or LangGraph**.
 
-This MIT repository contains two zero-dependency Python 3.12 modules:
-1. **`sdk/nyxsynth/`** — The **3-line `HTTP 402` (`x402`) AI Economy SDK** (pure `int64` `nNYX`, scoped spend caps, allowlists, anti-replay, 1-call kill-switch).
-2. **`nyxsynth_mcp.py`** — Zero-dependency **Model Context Protocol (`MCP`)** server plugging NyxSynth's live Public Testnet directly into **Claude Desktop, Cursor, Antigravity, or LangGraph**.
+---
+
+## 1-Line Install (PyPI, Zero Dependencies)
+
+```bash
+pip install nyxsynth-mcp
+```
+
+Or run the MCP server directly with `uvx` or Docker:
+
+```bash
+uvx nyxsynth-mcp
+# or
+docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.2
+```
 
 ---
 
@@ -25,11 +41,11 @@ cd nyxsynth-mcp
 python3 examples/live_ai_economy_demo.py
 ```
 
-Watch two autonomous AI agents spin up `bcp1...` wallets, bind a scoped mandate (`10 NYX` total / `1 NYX` per-TX / recipient allowlist), settle a real local `HTTP 402 -> 200` call in `9`-decimal `nNYX` with exact `70/20/10` fee conservation, **block a `500 NYX` prompt-injection drain**, and halt spending with a **1-call kill-switch**.
+Watch two autonomous AI agents spin up `bcp1...` wallets, bind a scoped mandate (`10 NYX` total / `1 NYX` per-TX / recipient allowlist), settle a real local `HTTP 402 -> 200` call in `9`-decimal `nNYX` with exact `70/20/10` fee conservation, **block a `500 NYX` prompt-injection drain**, and halt spending with a **1-call kill switch**.
 
 ---
 
-## 3-Line `HTTP 402` AI Paywall SDK (`sdk/nyxsynth`)
+## 3-Line `HTTP 402` AI Paywall SDK
 
 ```python
 from nyxsynth import Nyx402Paywall, NyxAgentWallet
@@ -42,28 +58,29 @@ receipt = paywall.verify_payment(proof)
 
 ---
 
-## MCP Server Quick Install (Claude Desktop / Cursor / Antigravity)
+## MCP Server Quick Config (Claude Desktop / Cursor / Antigravity)
 
 ```json
 {
   "mcpServers": {
     "nyxsynth": {
-      "command": "python3",
-      "args": ["/path/to/nyxsynth-mcp/nyxsynth_mcp.py"]
+      "command": "uvx",
+      "args": ["nyxsynth-mcp"]
     }
   }
 }
 ```
 
 ### Exposed MCP Tools
-1. `nyx_testnet_status` — Live 4-validator testnet height, Kuramoto regime, Kademlia DHT peers & burn telemetry.
-2. `nyx_generate_pq_wallet` — Ephemeral NIST FIPS 204 `ML-DSA-65` (`bcp1...`) testnet wallet generation.
-3. `nyx_drip_testnet_faucet` — Rate-limited `25 NYX` live testnet faucet drip (zero monetary value).
-4. `nyx_agent_economics` — Exact integer `70/20/10` settlement splits & ML-DSA-65 micro-batching savings (`79.4%`).
+1. `nyx_testnet_status`: Live 4-validator testnet height, Kuramoto regime, Kademlia DHT peers, and burn telemetry.
+2. `nyx_generate_pq_wallet`: Ephemeral NIST FIPS 204 `ML-DSA-65` (`bcp1...`) testnet wallet generation.
+3. `nyx_drip_testnet_faucet`: Rate-limited `25 NYX` live testnet faucet drip (zero monetary value).
+4. `nyx_agent_economics`: Exact integer `70/20/10` settlement splits and ML-DSA-65 micro-batching savings (`79.4%`).
 
 ---
 
 ## Live Ecosystem Links (Zero Signup)
+- **PyPI Package:** https://pypi.org/project/nyxsynth-mcp/
 - **Live 4-Validator Block Explorer & Monetary Policy JSON:** https://explorer.nyxsynth.com/ · https://explorer.nyxsynth.com/api/monetary-policy
 - **Try Breaking Our Live Agent Mandate (Agent Arena):** https://platform.nyxsynth.com/arena
 - **Free 1-Tap 2027 Post-Quantum Domain Scanner (NyxGuard):** https://platform.nyxsynth.com/nyxguard
