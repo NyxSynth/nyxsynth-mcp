@@ -1,6 +1,7 @@
 # NyxSynth (`NYX`) — Post-Quantum AI Economy SDK & Zero-Dependency MCP Server
 
 [![Glama MCP Score](https://glama.ai/mcp/servers/NyxSynth/nyxsynth-mcp/badge)](https://glama.ai/mcp/servers/NyxSynth/nyxsynth-mcp)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/nyxsynth/nyxsynth-mcp)
 ![Python 3.12 Zero Deps](https://img.shields.io/badge/Python_3.12-Zero_External_Deps-2d7dff?style=flat&logo=python&logoColor=white)
 ![Supply](https://img.shields.io/badge/NYX_Supply-1B_Fixed_%7C_0%25_Inflation-29d398?style=flat)
 [![Live Testnet Block](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fexplorer.nyxsynth.com%2Fapi%2Foverview&query=%24.state.height&label=Live_Testnet_Block&color=2d7dff)](https://explorer.nyxsynth.com/)
