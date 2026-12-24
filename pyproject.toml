@@ -1,14 +1,37 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "nyxsynth-mcp"
-version = "0.2.1"
-description = "Zero-dependency Python 3.12 MCP server and HTTP 402 SDK with AI agent spend caps and kill-switch."
+version = "0.2.2"
+description = "Zero-dependency Python 3.12 MCP server and HTTP 402 SDK with AI agent spend caps and one-call kill switch."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [
+  { name = "NyxSynth", email = "contact@nyxsynth.com" },
+]
+keywords = [
+  "mcp",
+  "model-context-protocol",
+  "ai-agents",
+  "http-402",
+  "x402",
+  "post-quantum",
+  "nyxsynth",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security :: Cryptography",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = []
 
 [project.scripts]
@@ -17,3 +40,10 @@ nyxsynth-mcp = "nyxsynth_mcp:main"
 [project.urls]
 Homepage = "https://nyxsynth.com/"
 Repository = "https://github.com/NyxSynth/nyxsynth-mcp"
+"Testnet Explorer" = "https://explorer.nyxsynth.com/"
+"Agent Sandbox" = "https://platform.nyxsynth.com/arena"
+
+[tool.setuptools]
+py-modules = ["nyxsynth_mcp"]
+packages = ["nyxsynth"]
+package-dir = { "nyxsynth" = "sdk/nyxsynth" }

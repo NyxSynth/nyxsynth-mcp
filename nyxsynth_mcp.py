@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-NyxSynth (NYX) — Zero-Dependency Model Context Protocol (MCP) Server.
+NyxSynth (NYX): Zero-Dependency Model Context Protocol (MCP) Server.
 
 Exposes live NyxSynth Public Testnet & Post-Quantum HTTP 402 (x402) tools over
 standard JSON-RPC 2.0 stdio so any MCP-compatible AI agent (Claude Desktop,
@@ -17,7 +17,7 @@ import urllib.request
 from typing import Any, Dict
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.1.0"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.2"}
 
 TOOLS = [
     {
@@ -55,7 +55,7 @@ TOOLS = [
 
 
 def _get_json(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.2"})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode("utf-8"))
 
