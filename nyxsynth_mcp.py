@@ -22,7 +22,7 @@ from typing import Any, Dict
 from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.5"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.6"}
 
 TOOLS = [
     {
@@ -80,13 +80,13 @@ TOOLS = [
 
 
 def _get_json(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.5"})
+    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.6"})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
 def _fetch_csrf() -> str:
-    req = urllib.request.Request(EXPLORER_URL + "/", headers={"User-Agent": "nyxsynth-mcp/0.2.5"})
+    req = urllib.request.Request(EXPLORER_URL + "/", headers={"User-Agent": "nyxsynth-mcp/0.2.6"})
     with urllib.request.urlopen(req, timeout=10) as r:
         html = r.read().decode("utf-8")
     m = re.search(r'NYX_CSRF\s*=\s*"([^"]+)"', html)
@@ -106,7 +106,7 @@ def _post_json(path: str, payload: Dict[str, Any]) -> Any:
             "Content-Type": "application/json",
             "Origin": EXPLORER_URL,
             "X-NYX-CSRF": csrf,
-            "User-Agent": "nyxsynth-mcp/0.2.5",
+            "User-Agent": "nyxsynth-mcp/0.2.6",
         },
     )
     with urllib.request.urlopen(req, timeout=10) as r:

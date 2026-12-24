@@ -14,14 +14,17 @@ Quickstart (3 lines):
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, Iterator, Optional, Set, Tuple, Union
 
 NNYX_PER_NYX = 1_000_000_000
 MAX_SUPPLY_NNYX = 1_000_000_000 * NNYX_PER_NYX
@@ -230,13 +233,19 @@ class AgentMandatePolicy:
 
 
 class NyxAgentWallet:
-    """Autonomous AI agent wallet with hard int64 nNYX spend caps, idempotency reservations & kill switch."""
+    """Autonomous AI agent wallet with hard int64 nNYX spend caps, idempotency reservations & kill switch.
+
+    Pass optional ``state_path`` (SQLite WAL file path) to persist wallet balance,
+    mandate state, pending/confirmed/released reservations, and kill-switch audit
+    snapshots across process crashes and restarts with zero external dependencies.
+    """
 
     def __init__(
         self,
         address: Optional[str] = None,
         secret_key: Optional[bytes] = None,
         balance_nyx: str | int | Decimal = "100",
+        state_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self._secret = secret_key or secrets.token_bytes(32)
         pub_hash = hashlib.sha3_256(self._secret).hexdigest()[:36]
@@ -246,6 +255,219 @@ class NyxAgentWallet:
         self.mandate: Optional[AgentMandatePolicy] = None
         self.attempts: Dict[str, PaymentAttempt] = {}
         self.kill_switch_events: list[KillSwitchEvent] = []
+        self._state_path: Optional[str] = str(state_path) if state_path is not None else None
+        self._conn: Optional[sqlite3.Connection] = None
+        if self._state_path is not None:
+            self._init_db()
+
+    def _init_db(self) -> None:
+        assert self._state_path is not None
+        conn = sqlite3.connect(self._state_path, isolation_level=None, timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS wallet_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                address TEXT NOT NULL,
+                balance_nnyx INTEGER NOT NULL,
+                nonce INTEGER NOT NULL,
+                mandate_json TEXT
+            );
+            CREATE TABLE IF NOT EXISTS payment_attempts (
+                idempotency_key TEXT PRIMARY KEY,
+                voucher_id TEXT NOT NULL,
+                challenge_id TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                recipient TEXT NOT NULL,
+                amount_nnyx INTEGER NOT NULL,
+                fee_nnyx INTEGER NOT NULL,
+                mandate_id TEXT,
+                created_at INTEGER NOT NULL,
+                proof_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                retry_count INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS kill_switch_events (
+                event_id TEXT PRIMARY KEY,
+                timestamp INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            """
+        )
+        self._conn = conn
+        row = conn.execute(
+            "SELECT address, balance_nnyx, nonce, mandate_json FROM wallet_meta WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            self._save_meta()
+        else:
+            self.address = str(row[0])
+            self.balance_nnyx = int(row[1])
+            self.nonce = int(row[2])
+            if row[3]:
+                md = json.loads(row[3])
+                self.mandate = AgentMandatePolicy(
+                    mandate_id=md["mandate_id"],
+                    owner_address=md["owner_address"],
+                    max_total_nnyx=int(md["max_total_nnyx"]),
+                    max_per_tx_nnyx=int(md["max_per_tx_nnyx"]),
+                    allowlist=set(md.get("allowlist") or ()),
+                    spent_nnyx=int(md.get("spent_nnyx", 0)),
+                    revoked=bool(md.get("revoked", False)),
+                    window_seconds=md.get("window_seconds"),
+                    window_started_at=int(md.get("window_started_at", int(time.time()))),
+                )
+            for arow in conn.execute(
+                "SELECT idempotency_key, voucher_id, challenge_id, resource, recipient, "
+                "amount_nnyx, fee_nnyx, mandate_id, created_at, proof_json, status, retry_count "
+                "FROM payment_attempts"
+            ).fetchall():
+                att = PaymentAttempt(
+                    idempotency_key=arow[0],
+                    voucher_id=arow[1],
+                    challenge_id=arow[2],
+                    resource=arow[3],
+                    recipient=arow[4],
+                    amount_nnyx=int(arow[5]),
+                    fee_nnyx=int(arow[6]),
+                    mandate_id=arow[7],
+                    created_at=int(arow[8]),
+                    proof=json.loads(arow[9]),
+                    status=arow[10],
+                    retry_count=int(arow[11]),
+                )
+                self.attempts[att.idempotency_key] = att
+            for erow in conn.execute(
+                "SELECT payload_json FROM kill_switch_events ORDER BY timestamp ASC"
+            ).fetchall():
+                ed = json.loads(erow[0])
+                self.kill_switch_events.append(
+                    KillSwitchEvent(
+                        event_id=ed["event_id"],
+                        timestamp=int(ed["timestamp"]),
+                        reason=ed["reason"],
+                        triggered_by=ed["triggered_by"],
+                        mandate_id=ed.get("mandate_id"),
+                        already_revoked=bool(ed.get("already_revoked", False)),
+                        balance_nnyx=int(ed["balance_nnyx"]),
+                        spent_nnyx=int(ed["spent_nnyx"]),
+                        remaining_nnyx=ed.get("remaining_nnyx"),
+                        pending_attempts_count=int(ed["pending_attempts_count"]),
+                        pending_amount_nnyx=int(ed["pending_amount_nnyx"]),
+                        confirmed_attempts_count=int(ed["confirmed_attempts_count"]),
+                        total_retries=int(ed["total_retries"]),
+                        recent_recipients=tuple(ed.get("recent_recipients") or ()),
+                        metadata=dict(ed.get("metadata") or {}),
+                    )
+                )
+
+    def _mandate_json(self) -> Optional[str]:
+        if self.mandate is None:
+            return None
+        return json.dumps(
+            {
+                "mandate_id": self.mandate.mandate_id,
+                "owner_address": self.mandate.owner_address,
+                "max_total_nnyx": self.mandate.max_total_nnyx,
+                "max_per_tx_nnyx": self.mandate.max_per_tx_nnyx,
+                "allowlist": sorted(self.mandate.allowlist),
+                "spent_nnyx": self.mandate.spent_nnyx,
+                "revoked": self.mandate.revoked,
+                "window_seconds": self.mandate.window_seconds,
+                "window_started_at": self.mandate.window_started_at,
+            },
+            sort_keys=True,
+        )
+
+    @contextlib.contextmanager
+    def _tx_immediate(self) -> Iterator[sqlite3.Connection]:
+        assert self._conn is not None
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def _save_meta(self) -> None:
+        if self._conn is None:
+            return
+        with self._tx_immediate() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO wallet_meta (id, address, balance_nnyx, nonce, mandate_json) "
+                "VALUES (1, ?, ?, ?, ?)",
+                (self.address, self.balance_nnyx, self.nonce, self._mandate_json()),
+            )
+
+    def _save_attempt_and_meta(self, att: PaymentAttempt) -> None:
+        if self._conn is None:
+            return
+        with self._tx_immediate() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO wallet_meta (id, address, balance_nnyx, nonce, mandate_json) "
+                "VALUES (1, ?, ?, ?, ?)",
+                (self.address, self.balance_nnyx, self.nonce, self._mandate_json()),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO payment_attempts "
+                "(idempotency_key, voucher_id, challenge_id, resource, recipient, amount_nnyx, "
+                "fee_nnyx, mandate_id, created_at, proof_json, status, retry_count) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    att.idempotency_key,
+                    att.voucher_id,
+                    att.challenge_id,
+                    att.resource,
+                    att.recipient,
+                    att.amount_nnyx,
+                    att.fee_nnyx,
+                    att.mandate_id,
+                    att.created_at,
+                    json.dumps(att.proof, sort_keys=True),
+                    att.status,
+                    att.retry_count,
+                ),
+            )
+
+    def _save_kill_switch_and_meta(self, event: KillSwitchEvent) -> None:
+        if self._conn is None:
+            return
+        with self._tx_immediate() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO wallet_meta (id, address, balance_nnyx, nonce, mandate_json) "
+                "VALUES (1, ?, ?, ?, ?)",
+                (self.address, self.balance_nnyx, self.nonce, self._mandate_json()),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO kill_switch_events (event_id, timestamp, payload_json) "
+                "VALUES (?, ?, ?)",
+                (event.event_id, event.timestamp, json.dumps(event.to_dict(), sort_keys=True)),
+            )
+
+    @contextlib.contextmanager
+    def _tx_immediate(self) -> Iterator[sqlite3.Connection]:
+        assert self._conn is not None
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self) -> "NyxAgentWallet":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
 
     @property
     def signing_key_hex(self) -> str:
@@ -274,6 +496,7 @@ class NyxAgentWallet:
             window_seconds=win,
             window_started_at=started,
         )
+        self._save_meta()
         return self.mandate
 
     def budget_status(self, *, now: Optional[int] = None) -> Dict[str, Any]:
@@ -292,7 +515,8 @@ class NyxAgentWallet:
                 "retry_after_seconds": None,
                 "pending_attempts": len(pending),
             }
-        self.mandate.maybe_reset_window(ts)
+        if self.mandate.maybe_reset_window(ts):
+            self._save_meta()
         rem = min(self.balance_nnyx, self.mandate.remaining_nnyx)
         reset_at = self.mandate.reset_at
         retry_after = max(0, reset_at - ts) if (reset_at is not None and rem == 0) else None
@@ -352,6 +576,7 @@ class NyxAgentWallet:
         if self.mandate is not None:
             self.mandate.revoke()
         self.kill_switch_events.append(event)
+        self._save_kill_switch_and_meta(event)
         return event.to_dict()
 
     def get_attempt(self, idempotency_key: str) -> Optional[PaymentAttempt]:
@@ -366,6 +591,7 @@ class NyxAgentWallet:
         if attempt.status == "released":
             raise NyxPaymentError(f"Cannot confirm already released attempt: {key!r}")
         attempt.status = "confirmed"
+        self._save_attempt_and_meta(attempt)
         return attempt
 
     def release_attempt(self, idempotency_key: str) -> PaymentAttempt:
@@ -382,6 +608,7 @@ class NyxAgentWallet:
         self.balance_nnyx += attempt.amount_nnyx + attempt.fee_nnyx
         if self.mandate is not None and attempt.mandate_id == self.mandate.mandate_id:
             self.mandate.spent_nnyx = max(0, self.mandate.spent_nnyx - attempt.amount_nnyx)
+        self._save_attempt_and_meta(attempt)
         return attempt
 
     def pay_402(
@@ -518,7 +745,7 @@ class NyxAgentWallet:
             "signature": sig,
             "voucher_id": voucher_id,
         }
-        self.attempts[idem_key] = PaymentAttempt(
+        att = PaymentAttempt(
             idempotency_key=idem_key,
             voucher_id=voucher_id,
             challenge_id=challenge.challenge_id,
@@ -532,11 +759,17 @@ class NyxAgentWallet:
             status="pending",
             retry_count=retry_count,
         )
+        self.attempts[idem_key] = att
+        self._save_attempt_and_meta(att)
         return proof
 
 
 class Nyx402Paywall:
-    """Zero-dependency HTTP 402 NYX paywall with idempotent receipt lookup and replay protection."""
+    """Zero-dependency HTTP 402 NYX paywall with idempotent receipt lookup and replay protection.
+
+    Pass optional ``state_path`` (SQLite WAL file path) to persist active challenges,
+    settled vouchers, and idempotency receipts across server restarts.
+    """
 
     def __init__(
         self,
@@ -546,6 +779,7 @@ class Nyx402Paywall:
         fee_nyx: str | int | Decimal = "0.0001",
         ttl_sec: int = 300,
         network: str = "nyxsynth-testnet-2",
+        state_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self.price_nnyx = parse_nyx_to_nnyx(price_nyx)
         if self.price_nnyx <= 0:
@@ -562,6 +796,96 @@ class Nyx402Paywall:
         self._receipts_by_payer_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.total_earned_nnyx: int = 0
         self.total_burned_nnyx: int = 0
+        self._state_path: Optional[str] = str(state_path) if state_path is not None else None
+        self._conn: Optional[sqlite3.Connection] = None
+        if self._state_path is not None:
+            self._init_db()
+
+    def _init_db(self) -> None:
+        assert self._state_path is not None
+        conn = sqlite3.connect(self._state_path, isolation_level=None, timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS paywall_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                total_earned_nnyx INTEGER NOT NULL,
+                total_burned_nnyx INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS active_challenges (
+                challenge_id TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settled_receipts (
+                voucher_id TEXT PRIMARY KEY,
+                payer TEXT NOT NULL,
+                idempotency_key TEXT,
+                receipt_json TEXT NOT NULL
+            );
+            """
+        )
+        self._conn = conn
+        row = conn.execute(
+            "SELECT total_earned_nnyx, total_burned_nnyx FROM paywall_meta WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO paywall_meta (id, total_earned_nnyx, total_burned_nnyx) VALUES (1, 0, 0)"
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        else:
+            self.total_earned_nnyx = int(row[0])
+            self.total_burned_nnyx = int(row[1])
+        for crow in conn.execute("SELECT payload_json FROM active_challenges").fetchall():
+            cd = json.loads(crow[0])
+            ch = Nyx402Challenge(
+                challenge_id=cd["challenge_id"],
+                resource=cd["resource"],
+                recipient=cd["recipient"],
+                price_nnyx=int(cd["price_nnyx"]),
+                fee_nnyx=int(cd["fee_nnyx"]),
+                expires_at=int(cd["expires_at"]),
+                network=cd["network"],
+            )
+            self._active_challenges[ch.challenge_id] = ch
+        for rrow in conn.execute(
+            "SELECT voucher_id, payer, idempotency_key, receipt_json FROM settled_receipts"
+        ).fetchall():
+            vid, payer, idem_key, rjson = rrow
+            rec = json.loads(rjson)
+            self._settled_vouchers.add(vid)
+            self._receipts_by_voucher[vid] = rec
+            if payer and idem_key:
+                self._receipts_by_payer_key[(payer, idem_key)] = rec
+
+    @contextlib.contextmanager
+    def _tx_immediate(self) -> Iterator[sqlite3.Connection]:
+        assert self._conn is not None
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self) -> "Nyx402Paywall":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
 
     def challenge(self, resource: str = "/") -> Nyx402Challenge:
         cid = secrets.token_hex(16)
@@ -575,6 +899,26 @@ class Nyx402Paywall:
             network=self.network,
         )
         self._active_challenges[cid] = ch
+        if self._conn is not None:
+            with self._tx_immediate() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO active_challenges (challenge_id, payload_json) VALUES (?, ?)",
+                    (
+                        cid,
+                        json.dumps(
+                            {
+                                "challenge_id": ch.challenge_id,
+                                "resource": ch.resource,
+                                "recipient": ch.recipient,
+                                "price_nnyx": ch.price_nnyx,
+                                "fee_nnyx": ch.fee_nnyx,
+                                "expires_at": ch.expires_at,
+                                "network": ch.network,
+                            },
+                            sort_keys=True,
+                        ),
+                    ),
+                )
         return ch
 
     def lookup_receipt(
@@ -661,6 +1005,18 @@ class Nyx402Paywall:
         self._receipts_by_voucher[vid] = receipt
         if payer and idem_key:
             self._receipts_by_payer_key[(payer, idem_key)] = receipt
+        if self._conn is not None:
+            with self._tx_immediate() as conn:
+                conn.execute("DELETE FROM active_challenges WHERE challenge_id = ?", (cid,))
+                conn.execute(
+                    "INSERT OR REPLACE INTO settled_receipts (voucher_id, payer, idempotency_key, receipt_json) "
+                    "VALUES (?, ?, ?, ?)",
+                    (vid, payer, idem_key or None, json.dumps(receipt, sort_keys=True)),
+                )
+                conn.execute(
+                    "UPDATE paywall_meta SET total_earned_nnyx = ?, total_burned_nnyx = ? WHERE id = 1",
+                    (self.total_earned_nnyx, self.total_burned_nnyx),
+                )
         return dict(receipt)
 
 
