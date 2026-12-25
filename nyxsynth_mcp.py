@@ -23,7 +23,13 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict
 
-from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
+try:
+    from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
+except ModuleNotFoundError:
+    _sdk_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sdk")
+    if os.path.isdir(_sdk_dir) and _sdk_dir not in sys.path:
+        sys.path.insert(0, _sdk_dir)
+    from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
 SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.3.1"}
