@@ -94,6 +94,8 @@ receipt = paywall.verify_payment(proof)
 
 ## Durability & Ambiguous Settlement Recovery
 
+> **Try it in your browser:** Walk through a live mid-payment `SIGKILL` crash, fail-closed challenge-expiry refusal, and `confirm_attempt()` / `release_attempt()` reconciliation at [platform.nyxsynth.com/arena](https://platform.nyxsynth.com/arena).
+
 By default, omitting `state_path` runs `NyxAgentWallet` and `Nyx402Paywall` in memory-only mode and emits a one-line `RuntimeWarning` at startup (pass `ephemeral_ok=True` for local tests or scripts).
 
 For long-running agent workers and paywall APIs, pass `state_path="wallet.db"` / `state_path="paywall.db"` to persist pending reservations, settled receipts, mandate spend, and kill-switch audit snapshots in zero-dependency Python stdlib SQLite (`WAL` + `synchronous=FULL` + explicit `BEGIN IMMEDIATE` write transactions):
