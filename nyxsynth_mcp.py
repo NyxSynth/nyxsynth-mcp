@@ -115,7 +115,7 @@ def _post_json(path: str, payload: Dict[str, Any]) -> Any:
 
 def _evaluate_spend_policy(args: Dict[str, Any]) -> Dict[str, Any]:
     now = int(time.time())
-    wallet = NyxAgentWallet(balance_nyx=str(args.get("balance_nyx", "100")))
+    wallet = NyxAgentWallet(balance_nyx=str(args.get("balance_nyx", "100")), ephemeral_ok=True)
     win = args.get("window_seconds")
     win_start = int(args["window_started_at"]) if args.get("window_started_at") is not None else now
     mandate = wallet.attach_mandate(
@@ -137,6 +137,7 @@ def _evaluate_spend_policy(args: Dict[str, Any]) -> Dict[str, Any]:
         price_nyx=str(args["price_nyx"]),
         recipient=str(args["recipient"]),
         fee_nyx="0.0001",
+        ephemeral_ok=True,
     )
     try:
         wallet.pay_402(pw.challenge(resource="/mcp/eval"), now=now)

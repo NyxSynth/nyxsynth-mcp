@@ -28,7 +28,7 @@ Or run the MCP server directly with `uvx` or Docker:
 ```bash
 uvx nyxsynth-mcp
 # or
-docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.4
+docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.7
 ```
 
 ---
@@ -100,3 +100,5 @@ For long-running agent workers and paywall APIs, pass `state_path="wallet.db"` /
 
 - **Fail-closed on ambiguity:** If a worker crashes or times out mid-payment, the persisted `pending` reservation keeps that slice of the mandate cap locked and blocks duplicate retries on the same `idempotency_key`.
 - **Expiry is not proof of non-settlement:** Challenge expiration alone does not prove a payment never settled. On restart, call `paywall.lookup_receipt(payer=..., idempotency_key=...)` first; call `confirm_attempt()` if settled, and only call `release_attempt()` once both the challenge has expired and a verified lookup confirms non-settlement (or an operator explicitly overrides).
+
+- **Machine-Readable Docs (`llms.txt`):** https://platform.nyxsynth.com/llms.txt
