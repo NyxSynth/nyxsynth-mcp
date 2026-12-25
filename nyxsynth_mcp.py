@@ -11,7 +11,10 @@ and receive structured error_code / remaining_nyx / retry_after_seconds signals.
 
 from __future__ import annotations
 
+import argparse
 import json
+import tempfile
+from pathlib import Path
 import re
 import sys
 import time
@@ -22,7 +25,7 @@ from typing import Any, Dict
 from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.7"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.8"}
 
 TOOLS = [
     {
@@ -285,7 +288,134 @@ def handle_request(req: Dict[str, Any]) -> Dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
-def main() -> None:
+def run_cli_demo() -> Dict[str, Any]:
+    """Run a self-contained 10-second HTTP 402 + SQLite WAL crash-recovery + kill-switch demo."""
+    t0 = int(time.time())
+    with tempfile.TemporaryDirectory(prefix="nyxsynth_demo_") as td:
+        wallet_db = Path(td) / "wallet.db"
+        paywall_db = Path(td) / "paywall.db"
+
+        # Step 1: Paid HTTP 402 call with 70/20/10 fee split
+        with Nyx402Paywall(price_nyx="1", recipient="bcp1provider_demo", fee_nyx="0.001", state_path=paywall_db) as pw:
+            ch1 = pw.challenge(resource="/v1/inference")
+            with NyxAgentWallet(balance_nyx="10", state_path=wallet_db) as w:
+                w.attach_mandate(
+                    max_total_nyx="2",
+                    max_per_tx_nyx="1",
+                    allowlist=["bcp1provider_demo"],
+                    window_seconds=3600,
+                    now=t0,
+                )
+                proof1 = w.pay_402(ch1, idempotency_key="demo-req-1", now=t0 + 1)
+                receipt1 = pw.verify_payment(proof1)
+                w.confirm_attempt("demo-req-1")
+
+                # Step 2: Simulate mid-payment worker crash before confirm_attempt()
+                ch2 = pw.challenge(resource="/v1/crash-recovery")
+                proof2 = w.pay_402(ch2, idempotency_key="demo-req-crash", now=t0 + 2)
+                wallet_addr = w.address
+
+            # Paywall settled proof2 before the worker died
+            pw.verify_payment(proof2)
+            ch3 = pw.challenge(resource="/v1/retry-after-crash")
+
+        # Step 3: Restart worker from SQLite WAL disk state -> retry fails closed -> reconcile
+        with Nyx402Paywall(price_nyx="1", recipient="bcp1provider_demo", fee_nyx="0.001", state_path=paywall_db) as pw_restarted:
+            matched_receipt = pw_restarted.lookup_receipt(payer=wallet_addr, idempotency_key="demo-req-crash")
+            ch_over = pw_restarted.challenge(resource="/v1/over-budget")
+
+        with NyxAgentWallet(state_path=wallet_db) as w_restarted:
+            ambiguous_err = None
+            try:
+                w_restarted.pay_402(ch3, idempotency_key="demo-req-crash", now=t0 + 5)
+            except NyxPaymentError as exc:
+                ambiguous_err = exc.to_dict()
+
+            if matched_receipt is not None:
+                w_restarted.confirm_attempt("demo-req-crash")
+
+            # Step 4: Budget cap exceeded returns structured retry_after_seconds
+            budget_err = None
+            try:
+                w_restarted.pay_402(ch_over, idempotency_key="demo-req-3", now=t0 + 10)
+            except NyxPaymentError as exc:
+                budget_err = exc.to_dict()
+
+            # Step 5: 1-call kill switch with decision-time audit snapshot
+            ks_event = w_restarted.kill_switch(
+                reason="demo_runaway_loop_drill",
+                triggered_by="cli_demo",
+                metadata={"source": "nyxsynth-mcp --demo"},
+                now=t0 + 15,
+            )
+
+        return {
+            "demo": "nyxsynth-mcp",
+            "version": SERVER_INFO["version"],
+            "step_1_http_402_settled": {
+                "voucher_id": receipt1["voucher_id"],
+                "settled": receipt1["settled"],
+                "validator_fee_nnyx": receipt1["validator_fee_nnyx"],
+                "burned_nnyx": receipt1["burned_nnyx"],
+                "treasury_fee_nnyx": receipt1["treasury_fee_nnyx"],
+            },
+            "step_2_sqlite_wal_crash_fail_closed": {
+                "error_code": ambiguous_err["error_code"] if ambiguous_err else None,
+                "retryable": ambiguous_err["retryable"] if ambiguous_err else None,
+                "reconciled_receipt_id": matched_receipt["voucher_id"] if matched_receipt else None,
+                "status_after_reconcile": "confirmed" if matched_receipt else "pending",
+            },
+            "step_3_budget_cap_blocked": {
+                "error_code": budget_err["error_code"] if budget_err else None,
+                "retryable": budget_err["retryable"] if budget_err else None,
+                "remaining_nnyx": budget_err["remaining_nnyx"] if budget_err else None,
+                "retry_after_seconds": budget_err["retry_after_seconds"] if budget_err else None,
+            },
+            "step_4_kill_switch_snapshot": {
+                "reason": ks_event["reason"],
+                "triggered_by": ks_event["triggered_by"],
+                "confirmed_attempts_count": ks_event["confirmed_attempts_count"],
+                "pending_attempts_count": ks_event["pending_attempts_count"],
+                "revoked": True,
+            },
+            "browser_sandbox": "https://platform.nyxsynth.com/arena",
+            "testnet_explorer": EXPLORER_URL,
+        }
+
+
+def inspect_wallet_db(db_path: str) -> Dict[str, Any]:
+    """Inspect a persisted NyxAgentWallet SQLite WAL database and return its audit summary."""
+    p = Path(db_path)
+    if not p.exists():
+        raise FileNotFoundError(f"Wallet database not found: {db_path}")
+    with NyxAgentWallet(state_path=p) as w:
+        status = w.budget_status()
+        raw_attempts = getattr(w, "attempts", None)
+        if raw_attempts is None:
+            raw_attempts = getattr(w, "_attempts_by_key", {})
+        attempt_objs = raw_attempts.values() if isinstance(raw_attempts, dict) else raw_attempts
+        attempts = [
+            {
+                "idempotency_key": a.idempotency_key,
+                "status": a.status,
+                "amount_nnyx": a.amount_nnyx,
+                "recipient": a.recipient,
+                "voucher_id": a.voucher_id,
+            }
+            for a in attempt_objs
+        ]
+        ks_events = [ev.to_dict() for ev in w.kill_switch_events]
+        return {
+            "db_path": str(p),
+            "address": w.address,
+            "budget_status": status,
+            "attempts_count": len(attempts),
+            "attempts": attempts,
+            "kill_switch_events": ks_events,
+        }
+
+
+def _run_stdio_server() -> None:
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -299,6 +429,28 @@ def main() -> None:
         except Exception as exc:
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}) + "\n")
             sys.stdout.flush()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="nyxsynth-mcp",
+        description="Zero-dependency NyxSynth (NYX) MCP stdio server, 10-second HTTP 402 demo, and SQLite WAL DB inspector.",
+    )
+    parser.add_argument("--version", action="store_true", help="Print version and exit")
+    parser.add_argument("--demo", action="store_true", help="Run the 10-second local HTTP 402 + SQLite WAL crash-recovery + kill-switch demo")
+    parser.add_argument("--inspect-db", metavar="WALLET_DB", help="Inspect a NyxAgentWallet SQLite WAL database and print JSON audit state")
+    args = parser.parse_args(argv)
+
+    if args.version:
+        sys.stdout.write(f"nyxsynth-mcp {SERVER_INFO['version']}\n")
+        return
+    if args.demo:
+        sys.stdout.write(json.dumps(run_cli_demo(), indent=2) + "\n")
+        return
+    if args.inspect_db:
+        sys.stdout.write(json.dumps(inspect_wallet_db(args.inspect_db), indent=2) + "\n")
+        return
+    _run_stdio_server()
 
 
 if __name__ == "__main__":

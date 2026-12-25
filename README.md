@@ -21,6 +21,7 @@ This MIT package includes two zero-dependency Python modules in one install:
 
 ```bash
 pip install nyxsynth-mcp
+nyxsynth-mcp --demo
 ```
 
 Or run the MCP server directly with `uvx` or Docker:
@@ -28,7 +29,7 @@ Or run the MCP server directly with `uvx` or Docker:
 ```bash
 uvx nyxsynth-mcp
 # or
-docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.7
+docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.8
 ```
 
 ---
