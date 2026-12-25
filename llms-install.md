@@ -39,7 +39,7 @@ claude mcp add nyxsynth -- uvx nyxsynth-mcp
   "mcpServers": {
     "nyxsynth": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/nyxsynth/nyxsynth-mcp:0.2.9"]
+      "args": ["run", "-i", "--rm", "ghcr.io/nyxsynth/nyxsynth-mcp:0.3.0"]
     }
   }
 }
@@ -52,9 +52,11 @@ Run the built-in 10-second local verification demo (tests HTTP 402 settlement, S
 nyxsynth-mcp --demo
 ```
 
-## Exposed MCP Tools (5 Read/Policy/Testnet Tools)
+## Exposed MCP Tools (7 Testnet, Policy & Persistent SQLite WAL Tools)
 1. `nyx_testnet_status`: Query live 4-validator post-quantum public testnet block height, DHT peers, and fee burn stats.
 2. `nyx_generate_pq_wallet`: Generate an ephemeral `bcp1...` post-quantum testnet wallet address.
 3. `nyx_drip_testnet_faucet`: Request rate-limited public testnet NYX for development.
 4. `nyx_agent_economics`: Inspect NYX fixed 1B supply, 9-decimal `nNYX` units, and 70/20/10 fee split.
 5. `nyx_evaluate_spend_policy`: Dry-run a proposed payment against per-TX caps, timed rolling budget windows, recipient allowlists, and kill-switch status.
+6. `nyx_wallet_status`: Inspect live persisted SQLite WAL mandate caps, remaining budget, pending/confirmed reservations, and kill-switch audit events (`--state-db` or `NYX_WALLET_DB`).
+7. `nyx_trigger_kill_switch`: Revoke the persisted SQLite WAL agent mandate immediately and persist a `KillSwitchEvent` decision-time audit snapshot.

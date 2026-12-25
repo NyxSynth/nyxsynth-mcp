@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import tempfile
 from pathlib import Path
 import re
@@ -25,7 +26,8 @@ from typing import Any, Dict
 from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.9"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.3.0"}
+DEFAULT_WALLET_DB: str | None = os.environ.get("NYX_WALLET_DB") or None
 
 TOOLS = [
     {
@@ -77,6 +79,46 @@ TOOLS = [
                 "revoked": {"type": "boolean", "description": "Whether the mandate has been revoked by a kill switch"},
             },
             "required": ["price_nyx", "recipient", "max_total_nyx", "max_per_tx_nyx"],
+        },
+    },
+    {
+        "name": "nyx_wallet_status",
+        "description": "Inspect live persisted SQLite WAL mandate caps, remaining NYX budget, pending/confirmed reservations, and kill-switch audit events (uses NYX_WALLET_DB, --state-db, or explicit state_path).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_path": {
+                    "type": "string",
+                    "description": "Optional path to a NyxAgentWallet SQLite WAL file (defaults to --state-db or NYX_WALLET_DB).",
+                }
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "nyx_trigger_kill_switch",
+        "description": "Immediately revoke the persisted agent mandate in SQLite WAL (BEGIN IMMEDIATE) and record a durable KillSwitchEvent decision-time audit snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_path": {
+                    "type": "string",
+                    "description": "Optional path to a NyxAgentWallet SQLite WAL file (defaults to --state-db or NYX_WALLET_DB).",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Why the kill switch is being triggered (stored in audit log).",
+                },
+                "triggered_by": {
+                    "type": "string",
+                    "description": "Operator, watchtower, or agent identifier triggering the revocation.",
+                },
+                "metadata": {
+                    "type": "object",
+                    "description": "Optional key/value incident context captured at decision time.",
+                },
+            },
+            "required": ["reason"],
         },
     },
 ]
@@ -248,6 +290,29 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         }
     if name == "nyx_evaluate_spend_policy":
         return _evaluate_spend_policy(args)
+    if name == "nyx_wallet_status":
+        db_path = str(args.get("state_path") or DEFAULT_WALLET_DB or os.environ.get("NYX_WALLET_DB") or "").strip()
+        if not db_path:
+            raise ValueError("No SQLite WAL wallet database configured; pass state_path, --state-db, or set NYX_WALLET_DB")
+        return inspect_wallet_db(db_path)
+    if name == "nyx_trigger_kill_switch":
+        db_path = str(args.get("state_path") or DEFAULT_WALLET_DB or os.environ.get("NYX_WALLET_DB") or "").strip()
+        if not db_path:
+            raise ValueError("No SQLite WAL wallet database configured; pass state_path, --state-db, or set NYX_WALLET_DB")
+        p = Path(db_path)
+        if not p.exists():
+            raise FileNotFoundError(f"Wallet database not found: {db_path}")
+        reason = str(args.get("reason") or "mcp_kill_switch").strip()
+        triggered_by = str(args.get("triggered_by") or "mcp_client").strip()
+        metadata = args.get("metadata") if isinstance(args.get("metadata"), dict) else {}
+        with NyxAgentWallet(state_path=p) as w:
+            event = w.kill_switch(reason=reason, triggered_by=triggered_by, metadata=metadata)
+            return {
+                "db_path": str(p),
+                "address": w.address,
+                "revoked": True,
+                "kill_switch_event": event,
+            }
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -439,7 +504,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--version", action="store_true", help="Print version and exit")
     parser.add_argument("--demo", action="store_true", help="Run the 10-second local HTTP 402 + SQLite WAL crash-recovery + kill-switch demo")
     parser.add_argument("--inspect-db", metavar="WALLET_DB", help="Inspect a NyxAgentWallet SQLite WAL database and print JSON audit state")
+    parser.add_argument("--state-db", metavar="WALLET_DB", help="Default NyxAgentWallet SQLite WAL file for stateful MCP tools (overrides NYX_WALLET_DB)")
     args = parser.parse_args(argv)
+    global DEFAULT_WALLET_DB
+    if args.state_db:
+        DEFAULT_WALLET_DB = args.state_db
 
     if args.version:
         sys.stdout.write(f"nyxsynth-mcp {SERVER_INFO['version']}\n")
