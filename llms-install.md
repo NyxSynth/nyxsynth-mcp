@@ -39,7 +39,7 @@ claude mcp add nyxsynth -- uvx nyxsynth-mcp
   "mcpServers": {
     "nyxsynth": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/nyxsynth/nyxsynth-mcp:0.3.1"]
+      "args": ["run", "-i", "--rm", "ghcr.io/nyxsynth/nyxsynth-mcp:0.4.0"]
     }
   }
 }

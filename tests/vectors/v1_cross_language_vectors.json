@@ -1,0 +1,104 @@
+{
+  "version": "1.0.0",
+  "changelog": "v1.0.0: Initial frozen cross-language hex test vectors for NYX-MANDATE-ID-V2, NYX-X402-VOUCHER-V2, NYX-AGENT-MANDATE-REVOKE-V2, 128-bit 70/20/10 fee conservation, and 9-decimal nanounits.",
+  "mandate_id_v2": {
+    "master_pub_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "agent_pub_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+    "max_total_unyx": 5000000,
+    "max_per_tx_unyx": 1000000,
+    "allowlist_unsorted": [
+      "bcp1zeta",
+      "bcp1alpha",
+      "bcp1alpha"
+    ],
+    "expiry_block": 900000,
+    "expected_preimage_hex": "000000114e59582d4d414e444154452d49442d5632000000200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20000000202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4000000000004c4b4000000000000f4240000000020000000962637031616c70686100000008626370317a65746100000000000dbba0",
+    "expected_mandate_id": "0517f9b5cc68fd3dafb814270f71ecf8"
+  },
+  "voucher_v2": {
+    "mandate_id": "0517f9b5cc68fd3dafb814270f71ecf8",
+    "recipient": "bcp1alpha",
+    "resource": "/v1/infer",
+    "amount_unyx": 250000,
+    "nonce": 7,
+    "expected_signing_bytes_hex": "000000134e59582d583430322d564f55434845522d56320000002030353137663962356363363866643364616662383134323730663731656366380000000962637031616c706861000000092f76312f696e666572000000000003d0900000000000000007",
+    "expected_sha3_256_hex": "96a6aea759dacdbc8b01decc3887b44c6cc401ea8f123222b47d537b6e115305"
+  },
+  "delimiter_collision_resistance": {
+    "mandate_id": "0517f9b5cc68fd3dafb814270f71ecf8",
+    "case_a": {
+      "recipient": "bcp1a|b",
+      "resource": "/c",
+      "amount_unyx": 100,
+      "nonce": 1,
+      "expected_hex": "000000134e59582d583430322d564f55434845522d56320000002030353137663962356363363866643364616662383134323730663731656366380000000762637031617c62000000022f6300000000000000640000000000000001"
+    },
+    "case_b": {
+      "recipient": "bcp1a",
+      "resource": "b|/c",
+      "amount_unyx": 100,
+      "nonce": 1,
+      "expected_hex": "000000134e59582d583430322d564f55434845522d563200000020303531376639623563633638666433646166623831343237306637316563663800000005626370316100000004627c2f6300000000000000640000000000000001"
+    }
+  },
+  "revocation_v2": {
+    "mandate_id": "0517f9b5cc68fd3dafb814270f71ecf8",
+    "reason": "operator_emergency_halt",
+    "expected_signing_bytes_hex": "0000001b4e59582d4147454e542d4d414e444154452d5245564f4b452d5632000000203035313766396235636336386664336461666238313432373066373165636638000000176f70657261746f725f656d657267656e63795f68616c74",
+    "expected_sha3_256_hex": "84a79eecc6503ab0b0de0426da07531a5cac8d2acc7efb875452f27dbb35220a"
+  },
+  "fee_split_70_20_10": [
+    {
+      "gross_unyx": 1000000,
+      "provider_unyx": 950000,
+      "validator_70_unyx": 35000,
+      "burn_20_unyx": 10000,
+      "treasury_10_unyx": 5000
+    },
+    {
+      "gross_unyx": 123456789,
+      "provider_unyx": 117283950,
+      "validator_70_unyx": 4320987,
+      "burn_20_unyx": 1234567,
+      "treasury_10_unyx": 617285
+    },
+    {
+      "gross_unyx": 4000000000000000000,
+      "provider_unyx": 3800000000000000000,
+      "validator_70_unyx": 140000000000000000,
+      "burn_20_unyx": 40000000000000000,
+      "treasury_10_unyx": 20000000000000000
+    }
+  ],
+  "nanounit_parsing": {
+    "valid": [
+      {
+        "input": "0.00025",
+        "expected_nanounits": 250000,
+        "expected_formatted": "0.00025"
+      },
+      {
+        "input": "1.5",
+        "expected_nanounits": 1500000000,
+        "expected_formatted": "1.50"
+      },
+      {
+        "input": "10",
+        "expected_nanounits": 10000000000,
+        "expected_formatted": "10.00"
+      },
+      {
+        "input": "0.000000001",
+        "expected_nanounits": 1,
+        "expected_formatted": "0.000000001"
+      }
+    ],
+    "invalid": [
+      "-1.00",
+      "0.1234567891",
+      "NaN",
+      "1.2.3",
+      ""
+    ]
+  }
+}

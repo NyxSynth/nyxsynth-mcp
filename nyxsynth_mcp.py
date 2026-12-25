@@ -32,7 +32,7 @@ except ModuleNotFoundError:
     from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.3.1"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.4.0"}
 DEFAULT_WALLET_DB: str | None = os.environ.get("NYX_WALLET_DB") or None
 
 TOOLS = [

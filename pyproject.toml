@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nyxsynth-mcp"
-version = "0.3.1"
-description = "Zero-dependency Python 3.12 MCP server and HTTP 402 SDK with AI agent spend caps and one-call kill switch."
+version = "0.4.0"
+description = "Zero-dependency Python MCP server, rail-agnostic AI agent SpendGuard (USD/USDC/Stripe/OpenAI/NYX), HTTP 402 SDK, and FastAPI/LangGraph/CrewAI adapters."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

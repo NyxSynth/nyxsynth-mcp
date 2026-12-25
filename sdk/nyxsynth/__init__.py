@@ -1168,13 +1168,52 @@ def nyx_paywall(
     return pw, decorator
 
 
+from .guard import (
+    GuardKillSwitchEvent,
+    GuardKillSwitchReconciliation,
+    GuardReservation,
+    NANOUNITS_PER_UNIT,
+    NeverDispatchedError,
+    SUPPORTED_RAILS,
+    SpendGuard,
+    SpendGuardError,
+    deterministic_idempotency_key,
+    format_nanounits,
+    parse_amount_to_nanounits,
+)
+from .adapters import (
+    NyxCrewAIGuard,
+    NyxLangGraphGuard,
+    NyxPaywallASGIMiddleware,
+    guard_crewai_tool,
+    guard_langgraph_tool,
+    nyx_fastapi_paywall_dependency,
+)
+
 __all__ = [
     "AgentMandatePolicy",
+    "GuardKillSwitchEvent",
+    "GuardKillSwitchReconciliation",
+    "GuardReservation",
     "KillSwitchEvent",
+    "NANOUNITS_PER_UNIT",
+    "NeverDispatchedError",
     "Nyx402Challenge",
     "Nyx402Paywall",
     "NyxAgentWallet",
+    "NyxCrewAIGuard",
+    "NyxLangGraphGuard",
     "NyxPaymentError",
+    "NyxPaywallASGIMiddleware",
     "PaymentAttempt",
+    "SUPPORTED_RAILS",
+    "SpendGuard",
+    "SpendGuardError",
+    "deterministic_idempotency_key",
+    "format_nanounits",
+    "guard_crewai_tool",
+    "guard_langgraph_tool",
+    "nyx_fastapi_paywall_dependency",
     "nyx_paywall",
+    "parse_amount_to_nanounits",
 ]

@@ -1,0 +1,58 @@
+{
+  "name": "@nyxsynth/guard",
+  "version": "0.4.0",
+  "description": "Zero-dependency TypeScript SDK for NyxSynth: rail-agnostic AI agent SpendGuard (USD, USDC, Stripe, OpenAI, NYX), Express & Next.js HTTP 402 middleware, and kill switch",
+  "type": "module",
+  "main": "./dist/nyxsynth.js",
+  "types": "./dist/nyxsynth.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/nyxsynth.d.ts",
+      "import": "./dist/nyxsynth.js"
+    },
+    "./guard": {
+      "types": "./dist/guard.d.ts",
+      "import": "./dist/guard.js"
+    },
+    "./middleware": {
+      "types": "./dist/middleware.d.ts",
+      "import": "./dist/middleware.js"
+    }
+  },
+  "files": [
+    "dist",
+    "nyxsynth.ts",
+    "guard.ts",
+    "middleware.ts"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test nyxsynth.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "nyxsynth",
+    "nyx",
+    "x402",
+    "mcp",
+    "ai-agents",
+    "spend-guard",
+    "kill-switch",
+    "express",
+    "nextjs",
+    "post-quantum"
+  ],
+  "license": "MIT",
+  "homepage": "https://platform.nyxsynth.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NyxSynth/nyxsynth-mcp.git"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

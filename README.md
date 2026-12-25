@@ -29,7 +29,7 @@ Or run the MCP server directly with `uvx` or Docker:
 ```bash
 uvx nyxsynth-mcp
 # or
-docker run -i --rm -v nyxsynth-mcp-data:/data -e NYX_WALLET_DB=/data/wallet.db ghcr.io/nyxsynth/nyxsynth-mcp:0.3.1
+docker run -i --rm -v nyxsynth-mcp-data:/data -e NYX_WALLET_DB=/data/wallet.db ghcr.io/nyxsynth/nyxsynth-mcp:0.4.0
 ```
 
 ---
@@ -46,7 +46,26 @@ Watch two autonomous AI agents spin up `bcp1...` wallets, bind a scoped mandate 
 
 ---
 
-## 3-Line `HTTP 402` AI Paywall SDK
+## 3-Line `HTTP 402` AI Paywall SDK & Rail-Agnostic `SpendGuard` (`v0.4.0`)
+
+Protect real USD, EUR, USDC, Stripe, OpenAI, Anthropic, or x402 API spend **today** with SQLite WAL crash-safe locks, exact 9-decimal integer nanounits, append-only kill-switch snapshots, and a 1-line switch to native `NYX` settlement:
+
+```python
+from nyxsynth import SpendGuard, NyxPaywallASGIMiddleware, guard_langgraph_tool, guard_crewai_tool
+
+# 1. Rail-agnostic SpendGuard (works on USD/USDC/API spend today; call guard.switch_rail("nyx", "NYX") later)
+guard = SpendGuard(max_total="25.00", max_per_call="2.00", rail="usd", allowlist=("api.openai.com",), state_path="guard.db")
+status, hdrs, body = guard.guarded_http_request("https://api.openai.com/v1/responses", amount="0.50", body=b"{}")
+
+# 2. FastAPI / Starlette (1-line ASGI 3.0 HTTP 402 middleware)
+app.add_middleware(NyxPaywallASGIMiddleware, paywall=paywall, protected_prefixes=("/v1/infer",))
+
+# 3. LangGraph & CrewAI (1-line tool budget guards sharing one SQLite WAL ceiling)
+safe_lg_tool = guard_langgraph_tool(search_web, guard=guard, cost="0.25", target="api.openai.com")
+safe_crew_tool = guard_crewai_tool(my_crew_tool, guard=guard, cost="0.25", crew_run_id="run-42")
+```
+
+Native `NYX` HTTP 402 paywall (3 lines):
 
 ```python
 from nyxsynth import Nyx402Paywall, NyxAgentWallet
@@ -56,6 +75,9 @@ proof = agent_wallet.pay_402(paywall.challenge(resource="/v1/inference"))
 receipt = paywall.verify_payment(proof)
 # -> Exact int64 nNYX 70% Validator / 20% Burn / 10% Treasury split + anti-replay
 ```
+
+### TypeScript / Node SDK (`sdk/typescript/`: Express & Next.js App Router, Zero Dependencies)
+Includes `SpendGuard`, `createGuardedFetch`, `nyxExpressPaywall`, `nyxExpressSpendGuard`, `withNyxNextPaywall`, and `withNyxNextSpendGuard` with zero npm dependencies (`node --test sdk/typescript/nyxsynth.test.mjs`).
 
 ---
 
