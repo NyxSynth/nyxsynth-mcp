@@ -105,3 +105,15 @@ For long-running agent workers and paywall APIs, pass `state_path="wallet.db"` /
 - **Expiry is not proof of non-settlement:** Challenge expiration alone does not prove a payment never settled. On restart, call `paywall.lookup_receipt(payer=..., idempotency_key=...)` first; call `confirm_attempt()` if settled, and only call `release_attempt()` once both the challenge has expired and a verified lookup confirms non-settlement (or an operator explicitly overrides).
 
 - **Machine-Readable Docs (`llms.txt`):** https://platform.nyxsynth.com/llms.txt
+
+## Claude Code, Cline & CLI Quick Commands (`v0.2.9`)
+
+- **Claude Code (one line):** `claude mcp add nyxsynth -- uvx nyxsynth-mcp`
+- **Cline / Automated IDE Install:** See [`llms-install.md`](llms-install.md) for copy-paste JSON config (zero API keys or secrets required).
+- **Instant Local CLI Proof:** `nyxsynth-mcp --demo` runs a 10-second local HTTP 402 + SQLite WAL crash-recovery + budget-cap + kill-switch walkthrough.
+- **Inspect Persisted Wallet DB:** `nyxsynth-mcp --inspect-db ./wallet.db` prints mandate caps, pending/confirmed/released attempts, and `KillSwitchEvent` snapshots as JSON.
+- **Thread-Safe SQLite WAL (`RLock` + `check_same_thread=False`):** Safe to share one `NyxAgentWallet` or `Nyx402Paywall` instance across multi-threaded web servers (FastAPI, Flask, Gunicorn, `ThreadingHTTPServer`).
+- **Runnable Examples:**
+  - [`examples/http402_crash_safe_server.py`](examples/http402_crash_safe_server.py): Live stdlib HTTP 402 server + crash-recovery receipt reconciliation.
+  - [`examples/agent_tool_budget_guard.py`](examples/agent_tool_budget_guard.py): `@budget_guarded_tool` wrapper for Claude, OpenAI, LangGraph, and CrewAI loops.
+  - [`examples/live_ai_economy_demo.py`](examples/live_ai_economy_demo.py): 10-second end-to-end AI economy demonstration.
