@@ -29,7 +29,7 @@ Or run the MCP server directly with `uvx` or Docker:
 ```bash
 uvx nyxsynth-mcp
 # or
-docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.3.0
+docker run -i --rm -v nyxsynth-mcp-data:/data -e NYX_WALLET_DB=/data/wallet.db ghcr.io/nyxsynth/nyxsynth-mcp:0.3.1
 ```
 
 ---
@@ -106,7 +106,7 @@ For long-running agent workers and paywall APIs, pass `state_path="wallet.db"` /
 
 - **Machine-Readable Docs (`llms.txt`):** https://platform.nyxsynth.com/llms.txt
 
-## Claude Code, Cline & CLI Quick Commands (`v0.3.0`)
+## Claude Code, Cline & CLI Quick Commands (`v0.3.1`)
 
 - **Claude Code (one line):** `claude mcp add nyxsynth -- uvx nyxsynth-mcp`
 - **Cline / Automated IDE Install:** See [`llms-install.md`](llms-install.md) for copy-paste JSON config (zero API keys or secrets required).
@@ -118,6 +118,6 @@ For long-running agent workers and paywall APIs, pass `state_path="wallet.db"` /
   - [`examples/agent_tool_budget_guard.py`](examples/agent_tool_budget_guard.py): `@budget_guarded_tool` wrapper for Claude, OpenAI, LangGraph, and CrewAI loops.
   - [`examples/live_ai_economy_demo.py`](examples/live_ai_economy_demo.py): 10-second end-to-end AI economy demonstration.
 
-## Persistent SQLite WAL MCP Server Mode (`v0.3.0`)
+## Persistent SQLite WAL MCP Server Mode (`v0.3.1`)
 
 Pass `--state-db ./wallet.db` (or set `NYX_WALLET_DB=./wallet.db`) to enable cross-call stateful inspection and kill-switch revocation directly from Claude Code, Cline, Cursor, or LangGraph via `nyx_wallet_status` and `nyx_trigger_kill_switch`.

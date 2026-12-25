@@ -16,7 +16,8 @@ class TestStatefulMcpTools(unittest.TestCase):
     def test_tools_list_exposes_seven_tools_including_wallet_status_and_kill_switch(self) -> None:
         resp = nyxsynth_mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         names = [t["name"] for t in resp["result"]["tools"]]
-        self.assertEqual(len(names), 7)
+        self.assertEqual(len(names), 8)
+        self.assertIn("nyx_reconcile_attempt", names)
         self.assertIn("nyx_wallet_status", names)
         self.assertIn("nyx_trigger_kill_switch", names)
 
@@ -67,6 +68,31 @@ class TestStatefulMcpTools(unittest.TestCase):
             finally:
                 nyxsynth_mcp.DEFAULT_WALLET_DB = prev_default
 
+
+
+    def test_v031_named_resolver_and_mcp_reconcile_tool(self) -> None:
+        from nyxsynth import Nyx402Challenge
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "reconcile.db"
+            ch = Nyx402Challenge(
+                challenge_id="ch-r1",
+                resource="/v1/paid",
+                recipient="bcp1prov",
+                price_nnyx=1_000_000_000,
+                fee_nnyx=1_000_000,
+                expires_at=4_000_000_000,
+                resolver_endpoint="https://prov.example/receipts/r1",
+            )
+            with nyxsynth_mcp.NyxAgentWallet(balance_nyx="10", state_path=db) as w:
+                w.attach_mandate(max_total_nyx="5", max_per_tx_nyx="2", allowlist=["bcp1prov"])
+                w.pay_402(ch, idempotency_key="rec-1")
+            r_unk = nyxsynth_mcp.call_tool("nyx_reconcile_attempt", {"state_path": str(db), "idempotency_key": "rec-1", "outcome": "could_not_check"})
+            self.assertEqual(r_unk["status"], "pending")
+            self.assertEqual(r_unk["resolution"], "unknown")
+            self.assertEqual(r_unk["resolver_endpoint"], "https://prov.example/receipts/r1")
+            r_set = nyxsynth_mcp.call_tool("nyx_reconcile_attempt", {"state_path": str(db), "idempotency_key": "rec-1", "outcome": "settled"})
+            self.assertEqual(r_set["status"], "confirmed")
+            self.assertEqual(r_set["action"], "replay_stored_result")
 
 if __name__ == "__main__":
     unittest.main()

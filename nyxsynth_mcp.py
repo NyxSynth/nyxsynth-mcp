@@ -26,7 +26,7 @@ from typing import Any, Dict
 from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.3.0"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.3.1"}
 DEFAULT_WALLET_DB: str | None = os.environ.get("NYX_WALLET_DB") or None
 
 TOOLS = [
@@ -121,17 +121,40 @@ TOOLS = [
             "required": ["reason"],
         },
     },
+    {
+        "name": "nyx_reconcile_attempt",
+        "description": "Resolve an ambiguous pending HTTP 402 reservation in SQLite WAL using an explicit 3-state lookup result ('settled', 'proven_not_settled', or 'could_not_check' which stays fail-closed).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_path": {
+                    "type": "string",
+                    "description": "Optional path to a NyxAgentWallet SQLite WAL file (defaults to --state-db or NYX_WALLET_DB).",
+                },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "The idempotency_key of the pending payment reservation to reconcile.",
+                },
+                "outcome": {
+                    "type": "string",
+                    "enum": ["settled", "proven_not_settled", "could_not_check"],
+                    "description": "Verified read-only lookup result: 'settled' confirms and directs receipt replay, 'proven_not_settled' releases reserved headroom, 'could_not_check' keeps the lock pending fail-closed.",
+                },
+            },
+            "required": ["idempotency_key", "outcome"],
+        },
+    },
 ]
 
 
 def _get_json(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.2.7"})
+    req = urllib.request.Request(url, headers={"User-Agent": "nyxsynth-mcp/0.3.1"})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
 def _fetch_csrf() -> str:
-    req = urllib.request.Request(EXPLORER_URL + "/", headers={"User-Agent": "nyxsynth-mcp/0.2.7"})
+    req = urllib.request.Request(EXPLORER_URL + "/", headers={"User-Agent": "nyxsynth-mcp/0.3.1"})
     with urllib.request.urlopen(req, timeout=10) as r:
         html = r.read().decode("utf-8")
     m = re.search(r'NYX_CSRF\s*=\s*"([^"]+)"', html)
@@ -151,7 +174,7 @@ def _post_json(path: str, payload: Dict[str, Any]) -> Any:
             "Content-Type": "application/json",
             "Origin": EXPLORER_URL,
             "X-NYX-CSRF": csrf,
-            "User-Agent": "nyxsynth-mcp/0.2.7",
+            "User-Agent": "nyxsynth-mcp/0.3.1",
         },
     )
     with urllib.request.urlopen(req, timeout=10) as r:
@@ -313,6 +336,19 @@ def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 "revoked": True,
                 "kill_switch_event": event,
             }
+    if name == "nyx_reconcile_attempt":
+        db_path = str(args.get("state_path") or DEFAULT_WALLET_DB or os.environ.get("NYX_WALLET_DB") or "").strip()
+        if not db_path:
+            raise ValueError("No SQLite WAL wallet database configured; pass state_path, --state-db, or set NYX_WALLET_DB")
+        p = Path(db_path)
+        if not p.exists():
+            raise FileNotFoundError(f"Wallet database not found: {db_path}")
+        idem_key = str(args.get("idempotency_key") or "").strip()
+        outcome = str(args.get("outcome") or "").strip()
+        with NyxAgentWallet(state_path=p) as w:
+            res = w.reconcile_attempt(idem_key, outcome)
+            res["db_path"] = str(p)
+            return res
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -466,6 +502,7 @@ def inspect_wallet_db(db_path: str) -> Dict[str, Any]:
                 "amount_nnyx": a.amount_nnyx,
                 "recipient": a.recipient,
                 "voucher_id": a.voucher_id,
+                "resolver_endpoint": getattr(a, "resolver_endpoint", None),
             }
             for a in attempt_objs
         ]

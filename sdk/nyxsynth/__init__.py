@@ -114,9 +114,10 @@ class Nyx402Challenge:
     fee_nnyx: int
     expires_at: int
     network: str = "nyxsynth-testnet-2"
+    resolver_endpoint: Optional[str] = None
 
     def to_headers(self) -> Dict[str, str]:
-        return {
+        headers = {
             "WWW-Authenticate": f'NYX402 challenge="{self.challenge_id}", network="{self.network}"',
             "X-NYX-Challenge-Id": self.challenge_id,
             "X-NYX-Resource": self.resource,
@@ -128,9 +129,12 @@ class Nyx402Challenge:
             "X-NYX-Expires-At": str(self.expires_at),
             "X-NYX-Network": self.network,
         }
+        if self.resolver_endpoint:
+            headers["X-NYX-Resolver-Endpoint"] = self.resolver_endpoint
+        return headers
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             "status": 402,
             "error": "payment_required",
             "challenge_id": self.challenge_id,
@@ -143,6 +147,9 @@ class Nyx402Challenge:
             "expires_at": self.expires_at,
             "network": self.network,
         }
+        if self.resolver_endpoint:
+            payload["resolver_endpoint"] = self.resolver_endpoint
+        return payload
 
     @classmethod
     def from_dict(cls, payload: Dict[str, Any]) -> "Nyx402Challenge":
@@ -154,6 +161,11 @@ class Nyx402Challenge:
             fee_nnyx=int(payload.get("fee_nnyx", 0)),
             expires_at=int(payload["expires_at"]),
             network=str(payload.get("network", "nyxsynth-testnet-2")),
+            resolver_endpoint=(
+                str(payload["resolver_endpoint"]).strip()
+                if payload.get("resolver_endpoint")
+                else None
+            ),
         )
 
 
@@ -173,6 +185,7 @@ class PaymentAttempt:
     proof: Dict[str, Any]
     status: str = "pending"  # "pending" | "confirmed" | "released"
     retry_count: int = 0
+    resolver_endpoint: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -320,7 +333,8 @@ class NyxAgentWallet:
                 created_at INTEGER NOT NULL,
                 proof_json TEXT NOT NULL,
                 status TEXT NOT NULL,
-                retry_count INTEGER NOT NULL
+                retry_count INTEGER NOT NULL,
+                resolver_endpoint TEXT
             );
             CREATE TABLE IF NOT EXISTS kill_switch_events (
                 event_id TEXT PRIMARY KEY,
@@ -329,6 +343,9 @@ class NyxAgentWallet:
             );
             """
         )
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(payment_attempts)").fetchall()}
+        if "resolver_endpoint" not in cols:
+            conn.execute("ALTER TABLE payment_attempts ADD COLUMN resolver_endpoint TEXT")
         self._conn = conn
         row = conn.execute(
             "SELECT address, balance_nnyx, nonce, mandate_json FROM wallet_meta WHERE id = 1"
@@ -354,8 +371,8 @@ class NyxAgentWallet:
                 )
             for arow in conn.execute(
                 "SELECT idempotency_key, voucher_id, challenge_id, resource, recipient, "
-                "amount_nnyx, fee_nnyx, mandate_id, created_at, proof_json, status, retry_count "
-                "FROM payment_attempts"
+                "amount_nnyx, fee_nnyx, mandate_id, created_at, proof_json, status, retry_count, "
+                "resolver_endpoint FROM payment_attempts"
             ).fetchall():
                 att = PaymentAttempt(
                     idempotency_key=arow[0],
@@ -370,6 +387,7 @@ class NyxAgentWallet:
                     proof=json.loads(arow[9]),
                     status=arow[10],
                     retry_count=int(arow[11]),
+                    resolver_endpoint=arow[12],
                 )
                 self.attempts[att.idempotency_key] = att
             for erow in conn.execute(
@@ -447,8 +465,8 @@ class NyxAgentWallet:
             conn.execute(
                 "INSERT OR REPLACE INTO payment_attempts "
                 "(idempotency_key, voucher_id, challenge_id, resource, recipient, amount_nnyx, "
-                "fee_nnyx, mandate_id, created_at, proof_json, status, retry_count) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "fee_nnyx, mandate_id, created_at, proof_json, status, retry_count, resolver_endpoint) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     att.idempotency_key,
                     att.voucher_id,
@@ -462,6 +480,7 @@ class NyxAgentWallet:
                     json.dumps(att.proof, sort_keys=True),
                     att.status,
                     att.retry_count,
+                    att.resolver_endpoint,
                 ),
             )
 
@@ -641,11 +660,63 @@ class NyxAgentWallet:
         return attempt
 
     @_locked
+    def reconcile_attempt(self, idempotency_key: str, outcome: str) -> Dict[str, Any]:
+        """Resolve a pending reservation using an explicit 3-state lookup result."""
+        key = str(idempotency_key).strip()
+        attempt = self.attempts.get(key)
+        if attempt is None:
+            raise NyxPaymentError(f"Unknown idempotency_key: {key!r}", error_code="unknown_attempt")
+        norm = str(outcome).strip().lower()
+        if norm == "settled":
+            confirmed = self.confirm_attempt(key)
+            return {
+                "idempotency_key": key,
+                "voucher_id": confirmed.voucher_id,
+                "status": confirmed.status,
+                "resolution": "settled",
+                "action": "replay_stored_result",
+                "resolver_endpoint": confirmed.resolver_endpoint,
+            }
+        if norm == "proven_not_settled":
+            released = self.release_attempt(key)
+            return {
+                "idempotency_key": key,
+                "voucher_id": released.voucher_id,
+                "status": released.status,
+                "resolution": "proven_not_settled",
+                "action": "safe_to_retry",
+                "resolver_endpoint": released.resolver_endpoint,
+            }
+        if norm == "could_not_check":
+            if attempt.status != "pending":
+                return {
+                    "idempotency_key": key,
+                    "voucher_id": attempt.voucher_id,
+                    "status": attempt.status,
+                    "resolution": attempt.status,
+                    "action": "already_terminal",
+                    "resolver_endpoint": attempt.resolver_endpoint,
+                }
+            return {
+                "idempotency_key": key,
+                "voucher_id": attempt.voucher_id,
+                "status": "pending",
+                "resolution": "unknown",
+                "action": "stay_locked_unknown",
+                "resolver_endpoint": attempt.resolver_endpoint,
+            }
+        raise NyxPaymentError(
+            f"Unsupported reconciliation outcome {outcome!r}; expected 'settled', 'proven_not_settled', or 'could_not_check'",
+            error_code="invalid_reconciliation_outcome",
+        )
+
+    @_locked
     def pay_402(
         self,
         challenge: Nyx402Challenge,
         *,
         idempotency_key: Optional[str] = None,
+        resolver_endpoint: Optional[str] = None,
         now: Optional[int] = None,
     ) -> Dict[str, Any]:
         ts = int(time.time()) if now is None else int(now)
@@ -675,20 +746,25 @@ class NyxAgentWallet:
         prev = self.attempts.get(idem_key)
         retry_count = 0
         if prev is not None:
-            if prev.status == "pending":
-                raise NyxPaymentError(
-                    f"Ambiguous pending payment for idempotency_key={idem_key!r} "
-                    f"(voucher_id={prev.voucher_id}); reconcile via paywall.lookup_receipt() "
-                    f"then call confirm_attempt() or release_attempt() before retrying",
-                    error_code="pending_payment_ambiguous",
-                    retryable=False,
-                    remaining_nnyx=rem_budget,
-                    reset_at=reset_at,
-                )
             if prev.status == "confirmed":
                 raise NyxPaymentError(
                     f"Payment already confirmed for idempotency_key={idem_key!r} (voucher_id={prev.voucher_id})",
                     error_code="already_confirmed",
+                    retryable=False,
+                    remaining_nnyx=rem_budget,
+                    reset_at=reset_at,
+                )
+            if prev.status == "pending":
+                resolver_hint = (
+                    f" via resolver_endpoint={prev.resolver_endpoint!r}"
+                    if prev.resolver_endpoint
+                    else " via paywall.lookup_receipt()"
+                )
+                raise NyxPaymentError(
+                    f"Ambiguous pending payment for idempotency_key={idem_key!r} "
+                    f"(voucher_id={prev.voucher_id}); reconcile{resolver_hint} "
+                    f"then call reconcile_attempt() / confirm_attempt() / release_attempt() before retrying",
+                    error_code="pending_payment_ambiguous",
                     retryable=False,
                     remaining_nnyx=rem_budget,
                     reset_at=reset_at,
@@ -775,6 +851,11 @@ class NyxAgentWallet:
             "signature": sig,
             "voucher_id": voucher_id,
         }
+        effective_resolver = (
+            str(resolver_endpoint).strip()
+            if resolver_endpoint is not None and str(resolver_endpoint).strip()
+            else challenge.resolver_endpoint
+        )
         att = PaymentAttempt(
             idempotency_key=idem_key,
             voucher_id=voucher_id,
@@ -788,6 +869,7 @@ class NyxAgentWallet:
             proof=proof,
             status="pending",
             retry_count=retry_count,
+            resolver_endpoint=effective_resolver,
         )
         self.attempts[idem_key] = att
         self._save_attempt_and_meta(att)
