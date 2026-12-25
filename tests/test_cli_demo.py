@@ -19,14 +19,14 @@ class TestNyxSynthMcpCli(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf):
             nyxsynth_mcp.main(["--version"])
-        self.assertIn("nyxsynth-mcp 0.2.8", buf.getvalue())
+        self.assertIn("nyxsynth-mcp 0.2.9", buf.getvalue())
 
     def test_cli_demo_runs_end_to_end_cleanly(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
             nyxsynth_mcp.main(["--demo"])
         out = json.loads(buf.getvalue())
-        self.assertEqual(out["version"], "0.2.8")
+        self.assertEqual(out["version"], "0.2.9")
         self.assertTrue(out["step_1_http_402_settled"]["settled"])
         self.assertEqual(out["step_2_sqlite_wal_crash_fail_closed"]["error_code"], "pending_payment_ambiguous")
         self.assertEqual(out["step_2_sqlite_wal_crash_fail_closed"]["status_after_reconcile"], "confirmed")

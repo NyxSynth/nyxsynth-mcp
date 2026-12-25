@@ -25,7 +25,7 @@ from typing import Any, Dict
 from nyxsynth import Nyx402Paywall, NyxAgentWallet, NyxPaymentError
 
 EXPLORER_URL = "https://explorer.nyxsynth.com"
-SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.8"}
+SERVER_INFO = {"name": "nyxsynth-mcp", "version": "0.2.9"}
 
 TOOLS = [
     {

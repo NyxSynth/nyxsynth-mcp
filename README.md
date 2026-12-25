@@ -29,7 +29,7 @@ Or run the MCP server directly with `uvx` or Docker:
 ```bash
 uvx nyxsynth-mcp
 # or
-docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.8
+docker run -i --rm ghcr.io/nyxsynth/nyxsynth-mcp:0.2.9
 ```
 
 ---

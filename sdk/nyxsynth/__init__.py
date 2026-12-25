@@ -15,11 +15,13 @@ Quickstart (3 lines):
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import hmac
 import json
 import secrets
 import sqlite3
+import threading
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -55,6 +57,14 @@ def split_fee_nnyx(fee_nnyx: int) -> Tuple[int, int, int]:
     burn = (fee_nnyx * 2000) // 10_000
     treasury = (fee_nnyx * 1000) // 10_000
     return fee_nnyx - burn - treasury, burn, treasury
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapped
 
 
 class NyxPaymentError(ValueError):
@@ -133,6 +143,18 @@ class Nyx402Challenge:
             "expires_at": self.expires_at,
             "network": self.network,
         }
+
+    @classmethod
+    def from_dict(cls, payload: Dict[str, Any]) -> "Nyx402Challenge":
+        return cls(
+            challenge_id=str(payload["challenge_id"]),
+            resource=str(payload.get("resource", "/")),
+            recipient=str(payload["recipient"]),
+            price_nnyx=int(payload["price_nnyx"]),
+            fee_nnyx=int(payload.get("fee_nnyx", 0)),
+            expires_at=int(payload["expires_at"]),
+            network=str(payload.get("network", "nyxsynth-testnet-2")),
+        )
 
 
 @dataclass
@@ -257,6 +279,7 @@ class NyxAgentWallet:
         self.mandate: Optional[AgentMandatePolicy] = None
         self.attempts: Dict[str, PaymentAttempt] = {}
         self.kill_switch_events: list[KillSwitchEvent] = []
+        self._lock = threading.RLock()
         self._state_path: Optional[str] = str(state_path) if state_path is not None else None
         self._conn: Optional[sqlite3.Connection] = None
         if self._state_path is not None:
@@ -272,7 +295,7 @@ class NyxAgentWallet:
 
     def _init_db(self) -> None:
         assert self._state_path is not None
-        conn = sqlite3.connect(self._state_path, isolation_level=None, timeout=10.0)
+        conn = sqlite3.connect(self._state_path, isolation_level=None, timeout=10.0, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA busy_timeout=5000")
@@ -457,17 +480,7 @@ class NyxAgentWallet:
                 (event.event_id, event.timestamp, json.dumps(event.to_dict(), sort_keys=True)),
             )
 
-    @contextlib.contextmanager
-    def _tx_immediate(self) -> Iterator[sqlite3.Connection]:
-        assert self._conn is not None
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield self._conn
-            self._conn.execute("COMMIT")
-        except Exception:
-            self._conn.execute("ROLLBACK")
-            raise
-
+    @_locked
     def close(self) -> None:
         if self._conn is not None:
             self._conn.close()
@@ -483,6 +496,7 @@ class NyxAgentWallet:
     def signing_key_hex(self) -> str:
         return hashlib.sha3_256(b"NYX-PUBKEY:" + self._secret).hexdigest()
 
+    @_locked
     def attach_mandate(
         self,
         *,
@@ -509,6 +523,7 @@ class NyxAgentWallet:
         self._save_meta()
         return self.mandate
 
+    @_locked
     def budget_status(self, *, now: Optional[int] = None) -> Dict[str, Any]:
         ts = int(time.time()) if now is None else int(now)
         pending = [a for a in self.attempts.values() if a.status == "pending"]
@@ -547,6 +562,7 @@ class NyxAgentWallet:
             "pending_attempts": len(pending),
         }
 
+    @_locked
     def kill_switch(
         self,
         *,
@@ -589,9 +605,11 @@ class NyxAgentWallet:
         self._save_kill_switch_and_meta(event)
         return event.to_dict()
 
+    @_locked
     def get_attempt(self, idempotency_key: str) -> Optional[PaymentAttempt]:
         return self.attempts.get(str(idempotency_key).strip())
 
+    @_locked
     def confirm_attempt(self, idempotency_key: str) -> PaymentAttempt:
         """Mark a pending reservation confirmed after verifying settlement receipt."""
         key = str(idempotency_key).strip()
@@ -604,6 +622,7 @@ class NyxAgentWallet:
         self._save_attempt_and_meta(attempt)
         return attempt
 
+    @_locked
     def release_attempt(self, idempotency_key: str) -> PaymentAttempt:
         """Release a pending reservation ONLY after verifying the payment never settled."""
         key = str(idempotency_key).strip()
@@ -621,6 +640,7 @@ class NyxAgentWallet:
         self._save_attempt_and_meta(attempt)
         return attempt
 
+    @_locked
     def pay_402(
         self,
         challenge: Nyx402Challenge,
@@ -807,6 +827,7 @@ class Nyx402Paywall:
         self._receipts_by_payer_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.total_earned_nnyx: int = 0
         self.total_burned_nnyx: int = 0
+        self._lock = threading.RLock()
         self._state_path: Optional[str] = str(state_path) if state_path is not None else None
         self._conn: Optional[sqlite3.Connection] = None
         if self._state_path is not None:
@@ -822,7 +843,7 @@ class Nyx402Paywall:
 
     def _init_db(self) -> None:
         assert self._state_path is not None
-        conn = sqlite3.connect(self._state_path, isolation_level=None, timeout=10.0)
+        conn = sqlite3.connect(self._state_path, isolation_level=None, timeout=10.0, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA busy_timeout=5000")
@@ -895,6 +916,7 @@ class Nyx402Paywall:
             self._conn.execute("ROLLBACK")
             raise
 
+    @_locked
     def close(self) -> None:
         if self._conn is not None:
             self._conn.close()
@@ -906,6 +928,7 @@ class Nyx402Paywall:
     def __exit__(self, *_exc: Any) -> None:
         self.close()
 
+    @_locked
     def challenge(self, resource: str = "/") -> Nyx402Challenge:
         cid = secrets.token_hex(16)
         ch = Nyx402Challenge(
@@ -940,6 +963,7 @@ class Nyx402Paywall:
                 )
         return ch
 
+    @_locked
     def lookup_receipt(
         self,
         *,
@@ -964,6 +988,7 @@ class Nyx402Paywall:
                     return dict(matches[0])
         return None
 
+    @_locked
     def verify_payment(
         self,
         proof: Dict[str, Any],
